@@ -15,6 +15,7 @@ the same migration-based, idempotent install architecture. User-facing docs:
 - `default/` - Home-directory dotfiles (e.g. `.zshrc`), copied to `$HOME` (never overwrites)
 - `install/` - Install phase scripts (preflight, packaging, config, post-install)
 - `migrations/` - Timestamped migration scripts for evolving deployed configs
+- `native/` - Swift sources for native helpers, compiled on install (`island-picker`)
 - `themes/` - Theme palettes (`<name>/colors.sh` + optional `wallpapers/`)
 - `templates/` - `{{THEME_VAR}}` templates rendered into `~/.config/` on theme switch
 - `docs/` - Documentation
@@ -32,6 +33,14 @@ the same migration-based, idempotent install architecture. User-facing docs:
 - `island-migrate` - Run pending migrations only
 - `island-pkg-add <formula>` / `island-pkg-add --cask <app>` - Add a package idempotently
 - `island-config-refresh <name>` - Reset a deployed config to the island-mac default
+- `island-chrome-tabs` - Picker over all open Chrome tabs (favicons, grouped by
+  window/workspace); bound to Option+Space (`alt-space`) in the AeroSpace config
+- `island-picker-build` - Compiles `native/island-picker.swift` (the picker popup)
+  into `~/.local/state/island-mac/bin/`; `island-chrome-tabs` falls back to `choose`
+  without it. Rebuild after editing the Swift source.
+- `island-keymap [apply|install|uninstall|status]` - F9 as a plain F9 (no fn) via
+  `hidutil`; merges into the per-keyboard remap table Hyperkey also uses (never
+  replace it) and is kept applied by the `com.island-mac.keymap` LaunchAgent
 
 ## Coding conventions
 - All scripts use `#!/bin/bash` with `set -eEo pipefail` (entry points)

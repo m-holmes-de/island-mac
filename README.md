@@ -92,6 +92,8 @@ session name is tinted with that color in the status bar.
 | `island-pkg-add [--cask] <pkg>` | Install a package + record it in the Brewfile |
 | `island-migrate` | Run pending config migrations |
 | `island-config-refresh <name>` | Reset a deployed config to the default |
+| `island-chrome-tabs` | Pick an open Chrome tab and jump to it (Option+Space) |
+| `island-keymap status` | F9 works as a plain F9 without `fn` (`uninstall` to revert) |
 | `island-wallpaper-select` | Pick a wallpaper from the active theme (fzf + image preview) |
 | `island-wallpaper-set <img>` | Set the desktop wallpaper |
 | `island-tmux-windows` | Build the standard tmux window layout |

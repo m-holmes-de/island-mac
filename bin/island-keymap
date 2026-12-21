@@ -1,0 +1,141 @@
+#!/bin/bash
+# island:summary=Make F9 a plain F9 (no fn needed) on Apple keyboards.
+#
+# Apple keyboards send F9 as the "fast-forward" media key unless fn is held.
+# This remaps that media key back to F9 with hidutil (built in, no sudo). Only
+# F9 changes; every other top-row key keeps its media function.
+#
+# The remap table (UserKeyMapping) is per keyboard and is shared with other
+# tools — Hyperkey keeps its Caps Lock remap there — so entries are MERGED, never
+# replaced. Because those tools rewrite the table (and it resets on reboot), a
+# LaunchAgent re-runs `apply` periodically; it is a no-op when already in place.
+#
+# Usage: island-keymap [apply|install|uninstall|status]
+
+set -eEo pipefail
+
+ISLAND_PATH="${ISLAND_PATH:-$HOME/.local/share/island-mac}"
+LABEL="com.island-mac.keymap"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+INTERVAL=30
+
+SRC=$((0xC000000B3))  # consumer page: fast-forward (what the F9 key sends)
+DST=$((0x700000042))  # keyboard page: F9
+APPLE_VENDOR=1452     # 0x5ac — only Apple keyboards do the fn/media translation
+
+matcher() {
+  printf '{"VendorID":%d,"ProductID":%d,"PrimaryUsagePage":1,"PrimaryUsage":6}' "$APPLE_VENDOR" "$1"
+}
+
+# Product IDs of the attached Apple keyboards.
+product_ids() {
+  hidutil list --matching "{\"VendorID\":$APPLE_VENDOR,\"PrimaryUsagePage\":1,\"PrimaryUsage\":6}" 2>/dev/null |
+    awk '/^Services:/ { s = 1; next } /^Devices:/ { s = 0 } s && $1 ~ /^0x/ { print $2 }' | sort -u
+}
+
+# stdin: `hidutil property --get UserKeyMapping` output. stdout: "<src> <dst>" per entry.
+pairs() {
+  awk '
+    /HIDKeyboardModifierMappingDst/ { gsub(/[^0-9]/, "", $3); d = $3 }
+    /HIDKeyboardModifierMappingSrc/ { gsub(/[^0-9]/, "", $3); s = $3 }
+    /}/ { if (s != "" && d != "") print s, d; s = ""; d = "" }
+  '
+}
+
+# sync <product-id> <add|remove>: merge our entry into (or drop it from) one keyboard model.
+sync() {
+  local pid="$1" mode="$2" match out services have others json
+  match=$(matcher "$pid")
+  out=$(hidutil property --matching "$match" --get UserKeyMapping 2>/dev/null) || return 0
+  services=$(printf '%s\n' "$out" | awk '$2 == "UserKeyMapping"' | wc -l | tr -d ' ')
+  (( services > 0 )) || return 0
+  have=$(printf '%s\n' "$out" | pairs | awk -v s="$SRC" -v d="$DST" '$1 == s && $2 == d' | wc -l | tr -d ' ')
+
+  if [[ $mode == add ]]; then
+    (( have >= services )) && return 0
+  else
+    (( have == 0 )) && return 0
+  fi
+
+  # Everyone else's entries, de-duplicated, as JSON objects.
+  others=$(printf '%s\n' "$out" | pairs | awk -v s="$SRC" '
+    $1 != s && !seen[$1]++ {
+      printf "%s{\"HIDKeyboardModifierMappingSrc\":%s,\"HIDKeyboardModifierMappingDst\":%s}", sep, $1, $2
+      sep = ","
+    }')
+  json="$others"
+  if [[ $mode == add ]]; then
+    [[ -n $json ]] && json+=","
+    json+="{\"HIDKeyboardModifierMappingSrc\":$SRC,\"HIDKeyboardModifierMappingDst\":$DST}"
+  fi
+  hidutil property --matching "$match" --set "{\"UserKeyMapping\":[$json]}" >/dev/null
+}
+
+sync_all() {
+  local pid
+  for pid in $(product_ids); do
+    sync "$pid" "$1"
+  done
+}
+
+write_plist() {
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$ISLAND_PATH/bin/island-keymap</string>
+    <string>apply</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>$INTERVAL</integer>
+</dict>
+</plist>
+EOF
+}
+
+case "${1:-apply}" in
+  apply)
+    sync_all add
+    ;;
+  install)
+    mkdir -p "$(dirname "$PLIST")"
+    if [[ ! -f $PLIST ]] || [[ "$(write_plist)" != "$(cat "$PLIST")" ]]; then
+      write_plist > "$PLIST"
+      launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    fi
+    if ! launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+      launchctl bootstrap "gui/$(id -u)" "$PLIST"
+    fi
+    sync_all add
+    echo "F9 is now a plain F9 (re-applied every ${INTERVAL}s by $LABEL)."
+    ;;
+  uninstall)
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    rm -f "$PLIST"
+    sync_all remove
+    echo "F9 is back to its media key."
+    ;;
+  status)
+    if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+      echo "LaunchAgent: loaded"
+    else
+      echo "LaunchAgent: not loaded"
+    fi
+    for pid in $(product_ids); do
+      if hidutil property --matching "$(matcher "$pid")" --get UserKeyMapping 2>/dev/null |
+        pairs | awk -v s="$SRC" -v d="$DST" '$1 == s && $2 == d { f = 1 } END { exit !f }'; then
+        echo "Apple keyboard $pid: F9 remapped"
+      else
+        echo "Apple keyboard $pid: F9 is the media key"
+      fi
+    done
+    ;;
+  *)
+    echo "Usage: island-keymap [apply|install|uninstall|status]" >&2
+    exit 1
+    ;;
+esac

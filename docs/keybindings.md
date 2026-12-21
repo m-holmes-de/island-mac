@@ -42,6 +42,35 @@
 > The Hyper key is the full ⌘⌃⌥ chord, so plain `Option+key` (e.g. `Option+L` = `@`
 > on a German layout) is unaffected. Keybindings are QWERTZ-aware (Z/Y swapped).
 
+## Chrome tab picker
+
+**Option + Space** opens a native popup listing every open Chrome tab with its
+favicon, grouped by Chrome window (each group is labelled with the window's
+AeroSpace workspace). Colours follow the active island theme.
+
+| Keys | Action |
+|---|---|
+| type | Filter by title or URL (space-separated words must all match) |
+| ↑ / ↓, Tab / Shift+Tab, Ctrl+N / Ctrl+P | Move the selection |
+| Enter, or click a row | Jump to the tab (switches workspace if needed) |
+| Esc, or click elsewhere | Cancel |
+
+Bound in `config/aerospace/aerospace.toml` to `island-chrome-tabs`. The popup is
+`island-picker`, compiled from `native/island-picker.swift` by `island-picker-build`
+(needs the Xcode Command Line Tools); without it the script falls back to the
+text-only `choose` (`brew "choose-gui"`). Favicons are read from Chrome's local
+database — nothing is fetched. On first use macOS asks once whether AeroSpace may
+control Google Chrome — allow it.
+
+## Function keys
+
+**F9 is a plain F9** — no `fn` needed — on Apple keyboards. Its fast-forward media
+function is gone; every other top-row key keeps its media function. Done by
+`island-keymap` (a `hidutil` remap merged alongside Hyperkey's Caps Lock entry and
+re-applied every 30 s by the `com.island-mac.keymap` LaunchAgent, since the remap
+table resets on reboot and other tools rewrite it). `island-keymap status` shows the
+state; `island-keymap uninstall` restores the media key.
+
 ## tmux
 
 Prefix is **Ctrl+Space** (with **Ctrl+b** as a fallback). Defined in
