@@ -4,6 +4,13 @@
 // Used by bin/island-portal; built by bin/island-picker-build into
 // ~/.local/state/island-mac/bin/island-picker.
 //
+// ⌘4 Files is the picker's own file browser, modelled on yazi: folders first in
+// natural order, a preview column (text, Quick Look thumbnails, folder contents),
+// h / l up and in, x y p cut / copy / paste, dd to the Trash (u undoes), r rename,
+// a create (name/ makes a folder), . hidden files. Typing searches the folder, the
+// folders zoxide knows, fd below the folder and Spotlight in the home folder.
+// Enter opens a file in its app. It reopens in the folder it was left in.
+//
 // Apps are found by the picker itself (/Applications, /System/Applications,
 // ~/Applications and their Utilities): they match as soon as something is typed,
 // ranked first, and Enter opens the app (or brings it forward when it runs).
@@ -47,12 +54,15 @@
 // Options: --bg --fg --dim --sel --accent <hex>   theme colours (default: system look)
 //          --prompt <text>                        placeholder of the search field
 //          --query <text>                         initial filter
-//          --view <0|1|2>                         initial view (categories, workspaces, saved)
+//          --view <0|1|2|3>                       initial view (categories, workspaces, saved, files)
 //          --view-state <file>                    remember the view here when it changes
 //          --action <script>                      runs the live actions (see above)
+//          --files-dir <dir>                      where Files starts
+//          --files-state <file>                   remember the Files folder here when it changes
 //          --snapshot <file.png>                  render to a PNG and exit (for development)
 
 import AppKit
+import QuickLookThumbnailing
 import SQLite3
 
 // MARK: - Options
@@ -87,6 +97,8 @@ struct Options {
   var viewState: String?
   var action: String?
   var snapshot: String?
+  var filesDir: String?
+  var filesState: String?
 }
 
 var options = Options()
@@ -103,10 +115,12 @@ do {
     case "--accent": options.accent = color(hex: value) ?? options.accent
     case "--prompt": options.prompt = value
     case "--query": options.query = value
-    case "--view": options.view = min(max(Int(value) ?? 0, 0), 2)
+    case "--view": options.view = min(max(Int(value) ?? 0, 0), 3)
     case "--view-state": options.viewState = value
     case "--action": options.action = value
     case "--snapshot": options.snapshot = value
+    case "--files-dir": options.filesDir = value
+    case "--files-state": options.filesState = value
     default: break
     }
   }
@@ -416,6 +430,119 @@ final class RowView: NSTableRowView {
   override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 }
 
+// MARK: - Files (⌘4)
+
+struct FileEntry {
+  let url: URL
+  let name: String
+  let isDir: Bool  // a folder, or a link to one; packages such as .app count as files
+  let size: Int64
+  let modified: Date?
+  let hidden: Bool
+  let note: String  // a search hit: the folder it is in (empty in the folder list)
+}
+
+let fileKeys: [URLResourceKey] = [
+  .isDirectoryKey, .isPackageKey, .fileSizeKey, .contentModificationDateKey, .isHiddenKey, .isSymbolicLinkKey,
+]
+
+func tildePath(_ path: String) -> String {
+  let home = NSHomeDirectory()
+  if path == home { return "~" }
+  if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+  return path
+}
+
+func fileEntry(_ url: URL, note: String = "") -> FileEntry? {
+  guard let v = try? url.resourceValues(forKeys: Set(fileKeys)) else { return nil }
+  var isDir = (v.isDirectory ?? false) && !(v.isPackage ?? false)
+  if v.isSymbolicLink == true, let t = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) {
+    isDir = (t.isDirectory ?? false) && !(t.isPackage ?? false)
+  }
+  return FileEntry(
+    url: url, name: url.lastPathComponent, isDir: isDir, size: Int64(v.fileSize ?? 0),
+    modified: v.contentModificationDate, hidden: v.isHidden ?? url.lastPathComponent.hasPrefix("."), note: note)
+}
+
+/// yazi's default order: folders first, then natural order ("file2" before "file10").
+func fileOrder(_ a: FileEntry, _ b: FileEntry) -> Bool {
+  a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending
+}
+
+/// A folder's entries, or nil when it can't be read.
+func listFolder(_ dir: URL) -> [FileEntry]? {
+  guard let urls = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: fileKeys)
+  else { return nil }
+  return urls.compactMap { fileEntry($0) }.sorted(by: fileOrder)
+}
+
+/// A free name next to `url`, yazi-style: "notes_1.md", "notes_2.md", …
+func freeURL(_ url: URL) -> URL {
+  let fm = FileManager.default
+  guard fm.fileExists(atPath: url.path) else { return url }
+  let dir = url.deletingLastPathComponent()
+  let ext = url.pathExtension
+  let base = url.deletingPathExtension().lastPathComponent
+  var n = 1
+  while true {
+    let candidate = dir.appendingPathComponent(ext.isEmpty ? "\(base)_\(n)" : "\(base)_\(n).\(ext)")
+    if !fm.fileExists(atPath: candidate.path) { return candidate }
+    n += 1
+  }
+}
+
+/// Runs a command-line tool (found on PATH) and returns its output lines, at most
+/// `limit`. Stopped after `timeout` seconds, keeping what it printed. Off the main thread.
+func runTool(_ args: [String], timeout: Double = 2, limit: Int = 400) -> [String] {
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+  process.arguments = args
+  let pipe = Pipe()
+  process.standardOutput = pipe
+  process.standardError = FileHandle.nullDevice
+  guard (try? process.run()) != nil else { return [] }
+  DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
+  var lines: [String] = []
+  var buffer = Data()
+  let handle = pipe.fileHandleForReading
+  while lines.count < limit {
+    let chunk = handle.availableData
+    if chunk.isEmpty { break }
+    buffer.append(chunk)
+    while let nl = buffer.firstIndex(of: 10) {
+      lines.append(String(decoding: buffer[buffer.startIndex..<nl], as: UTF8.self))
+      buffer.removeSubrange(buffer.startIndex...nl)
+    }
+  }
+  if process.isRunning { process.terminate() }
+  return Array(lines.prefix(limit))
+}
+
+let dayFormat: DateFormatter = {
+  let f = DateFormatter()
+  f.setLocalizedDateFormatFromTemplate("d MMM")
+  return f
+}()
+let yearFormat: DateFormatter = {
+  let f = DateFormatter()
+  f.setLocalizedDateFormatFromTemplate("d MMM yyyy")
+  return f
+}()
+let timeFormat: DateFormatter = {
+  let f = DateFormatter()
+  f.setLocalizedDateFormatFromTemplate("HH:mm")
+  return f
+}()
+
+/// "14:05" today, "3 Dec" this year, else "3 Dec 2024".
+func shortDate(_ date: Date?) -> String {
+  guard let date else { return "" }
+  let calendar = Calendar.current
+  if calendar.isDateInToday(date) { return timeFormat.string(from: date) }
+  if calendar.component(.year, from: date) == calendar.component(.year, from: Date()) { return dayFormat.string(from: date) }
+  return yearFormat.string(from: date)
+}
+
 enum Item {
   case header(String)
   case message(String)
@@ -424,11 +551,14 @@ enum Item {
   case newGroup(String)
   case app(Int)  // index into `apps`
   case recent(Int, slot: Int)  // a tab in "Recent", reached with ⌘Q / ⌘W / ⌘E / ⌘R
+  case file(Int)  // index into `fileRows` (⌘4)
+  case crumb(String, path: String)  // a header with a folder path, e.g. "In", "~/Projects"
 }
 
 let recentKeys = ["Q", "W", "E", "R"]
 
-let viewNames = ["Categories", "Workspaces", "Saved groups"]
+let viewNames = ["Categories", "Workspaces", "Saved groups", "Files"]
+let filesView = 3
 
 /// What the search field is for right now.
 enum Mode {
@@ -437,6 +567,8 @@ enum Mode {
   case choosing(Int)  // ⌘G: pick the group for this tab or link
   case renaming(Int)  // ⌘N: a new name for this group or link
   case pasting  // p on an open tab: pick the group for what was cut / copied
+  case renamingFile(URL)  // r / ⌘N in Files
+  case creatingFile  // a in Files: a new file, or a folder when the name ends in /
 }
 
 /// A tab or link cut (x) or copied (y) in navigation mode, waiting for p.
@@ -461,6 +593,15 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   let viewButtons: [NSButton]
   let hints = NSTextField(labelWithString: "")
   let emptyState = NSStackView()
+  // Files: a preview of the selection on the right, like yazi's third column.
+  let previewPane = NSView()
+  let previewTitle = NSTextField(labelWithString: "")
+  let previewMeta = NSTextField(labelWithString: "")
+  let previewImage = NSImageView()
+  let previewText = NSTextView()
+  var previewGeneration = 0
+  var listFull: NSLayoutConstraint!  // the list reaches the right edge (tab views)
+  var listBeside: NSLayoutConstraint!  // the list stops at the preview (Files)
   var items: [Item] = []
   var tokens: [String] = []
   var view = options.view
@@ -479,6 +620,28 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   var clip: [Clip] = []
   var pendingD = false  // d was pressed once: a second d deletes
   var resumeNormal = false  // a mode (add, rename, paste) started in navigation mode returns to it
+
+  // Files (⌘4)
+  var cwd: URL = {
+    var isDir: ObjCBool = false
+    if let dir = options.filesDir, FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue {
+      return URL(fileURLWithPath: dir)
+    }
+    return URL(fileURLWithPath: NSHomeDirectory())
+  }()
+  var folder: [FileEntry] = []  // cwd's entries
+  var folderLoaded = false
+  var folderError = false
+  var fileRows: [FileEntry] = []  // what the .file items point at
+  var showHidden = false
+  var cursor: [String: String] = [:]  // folder path -> the name last selected in it
+  var found: [FileEntry] = []  // deeper search hits for `foundQuery` (fd, Spotlight)
+  var foundQuery = ""
+  var searchGeneration = 0
+  var jumps: [String] = []  // zoxide's folders, most used first
+  var jumpsLoaded = false
+  var fileClip: [(url: URL, cut: Bool)] = []  // x / y in Files
+  var lastTrash: (from: URL, to: URL)?  // u puts it back
 
   var browsing: Bool {
     if case .browse = mode { return true }
@@ -541,7 +704,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     field.cell?.isScrollable = true
     field.delegate = self
     field.stringValue = options.query
-    setPlaceholder(options.prompt)
+    setPlaceholder(prompt)
 
     count.font = .systemFont(ofSize: 12)
     count.textColor = options.dim
@@ -597,7 +760,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     hints.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
     buildEmptyState()
-    for view in [glass, field, count, rule, scroll, footRule, tabs, hints, emptyState] as [NSView] {
+    buildPreview()
+    for view in [glass, field, count, rule, scroll, footRule, tabs, hints, emptyState, previewPane] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
@@ -616,7 +780,10 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       rule.trailingAnchor.constraint(equalTo: root.trailingAnchor),
       scroll.topAnchor.constraint(equalTo: rule.bottomAnchor),
       scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-      scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+      previewPane.topAnchor.constraint(equalTo: rule.bottomAnchor),
+      previewPane.bottomAnchor.constraint(equalTo: footRule.topAnchor),
+      previewPane.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+      previewPane.widthAnchor.constraint(equalTo: root.widthAnchor, multiplier: 0.4),
       scroll.bottomAnchor.constraint(equalTo: footRule.topAnchor),
       footRule.heightAnchor.constraint(equalToConstant: 1),
       footRule.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -631,8 +798,24 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       emptyState.centerYAnchor.constraint(equalTo: scroll.centerYAnchor, constant: -10),
       emptyState.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -80),
     ])
+    listFull = scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor)
+    listBeside = scroll.trailingAnchor.constraint(equalTo: previewPane.leadingAnchor)
     styleViewButtons()
+    layoutForView()
     filter()
+  }
+
+  /// Files shows the preview beside the list; the other views use the full width.
+  func layoutForView() {
+    let files = view == filesView
+    previewPane.isHidden = !files
+    listFull.isActive = !files
+    listBeside.isActive = files
+  }
+
+  /// The search field's placeholder while browsing.
+  var prompt: String {
+    view == filesView ? "Find a file or folder — here, below, or one you often visit" : options.prompt
   }
 
   func setPlaceholder(_ text: String) {
@@ -776,8 +959,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     view = n
     if let path = options.viewState { try? "\(n)\n".write(toFile: path, atomically: true, encoding: .utf8) }
     styleViewButtons()
+    layoutForView()
+    if normal { setNormal(true) } else { setPlaceholder(prompt) }
     filter()
     scrollToTop()
+    if n == filesView { reselectCursor() }
   }
 
   @objc func viewClicked(_ sender: NSButton) {
@@ -859,6 +1045,18 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         move(from: -1, by: 1)
       }
 
+    case .renamingFile(let url):
+      items.append(.message("Type a new name for “\(url.lastPathComponent)” above.   ↵ renames it.   esc goes back."))
+      setCount("rename")
+      table.reloadData()
+      table.deselectAll(nil)
+
+    case .creatingFile:
+      items.append(.message("Type a name for a new file in \(tildePath(cwd.path)) — end it with / for a folder.   ↵ creates it."))
+      setCount("new")
+      table.reloadData()
+      table.deselectAll(nil)
+
     case .renaming(let target):
       let row = rows[target]
       items.append(
@@ -870,9 +1068,13 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     case .browse:
       tokens = folded(field.stringValue).split(separator: " ").map(String.init)
-      browseRecent()
-      browseApps()
-      if view == 2 { browseGroups() } else { browseTabs() }
+      if view == filesView {
+        browseFiles()
+      } else {
+        browseRecent()
+        browseApps()
+        if view == 2 { browseGroups() } else { browseTabs() }
+      }
       table.reloadData()
       if let keep, !items.isEmpty {
         let r = min(keep, items.count - 1)
@@ -882,6 +1084,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         move(from: -1, by: 1)
       }
     }
+    if view == filesView { updatePreview() }
     updateHints()
   }
 
@@ -1063,7 +1266,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
   func selectable(_ r: Int) -> Bool {
     switch (mode, items[r]) {
-    case (.browse, .row), (.browse, .app), (.browse, .recent): return true
+    case (.browse, .row), (.browse, .app), (.browse, .recent), (.browse, .file): return true
     case (.choosing, .newGroup), (.pasting, .newGroup): return true
     case (.choosing, .row(let i, _)), (.pasting, .row(let i, _)): return rows[i].kind == .group
     default: return false
@@ -1098,7 +1301,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     var starts: [Int] = []
     for (n, item) in items.enumerated() {
       switch item {
-      case .header: starts.append(n)
+      case .header, .crumb: starts.append(n)
       case .row(let i, _) where rows[i].kind == .group && view == 2: starts.append(n - 1)
       default: break
       }
@@ -1164,7 +1367,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     guard !browsing else { return }
     mode = .browse
     field.stringValue = browseQuery
-    setPlaceholder(options.prompt)
+    setPlaceholder(prompt)
     styleViewButtons()
     filter()
     if let identity { selectRow(identity) }
@@ -1200,7 +1403,13 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     case .renaming(let target): rename(target)
     case .choosing(let source): addToGroup(source)
     case .pasting: pasteChosen()
+    case .renamingFile(let url): renameFile(url)
+    case .creatingFile: createFile()
     case .browse:
+      if view == filesView {
+        openSelectedFile()
+        return
+      }
       let r = table.selectedRow
       if r >= 0, r < items.count, case .app(let i) = items[r] {
         openApp(apps[i])
@@ -1354,8 +1563,16 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertBacktab(_:)):
       move(from: table.selectedRow, by: -1)
     case #selector(NSResponder.moveRight(_:)):
+      if view == filesView, browsing, field.stringValue.isEmpty {
+        if selectedFile?.isDir == true { openSelectedFile() }
+        return true
+      }
       return disclose(true)
     case #selector(NSResponder.moveLeft(_:)):
+      if view == filesView, browsing, field.stringValue.isEmpty {
+        goUp()
+        return true
+      }
       return disclose(false)
     case #selector(NSResponder.insertNewline(_:)):
       accept()
@@ -1376,11 +1593,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     if on {
       window.makeFirstResponder(table)
       field.textColor = options.dim
-      setPlaceholder("j k move · h l fold · x cut · p paste · / search")
+      setPlaceholder(
+        view == filesView ? "j k move · h l up / in · x cut · p paste · / search" : "j k move · h l fold · x cut · p paste · / search")
       if table.selectedRow < 0 { move(from: -1, by: 1) }
     } else {
       field.textColor = options.fg
-      setPlaceholder(options.prompt)
+      setPlaceholder(prompt)
       window.makeFirstResponder(field)
       field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
     }
@@ -1403,12 +1621,19 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
     switch event.keyCode {
     case 53:  // esc: drop the cut / copied tabs first, then close
-      if clip.isEmpty { exit(1) }
-      clip = []
+      if view == filesView, !fileClip.isEmpty {
+        fileClip = []
+      } else if view != filesView, !clip.isEmpty {
+        clip = []
+      } else {
+        exit(1)
+      }
       refreshMarks()
       toast("Cleared")
       return true
-    case 51, 117: remove(); return true  // ⌫ ⌦
+    case 51, 117:  // ⌫ ⌦
+      if view == filesView { trashSelected() } else { remove() }
+      return true
     case 36, 76: accept(); return true
     case 125, 48: move(from: r, by: 1); return true  // ↓ tab
     case 126: move(from: r, by: -1); return true  // ↑
@@ -1416,6 +1641,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     case 124: sideways(true); return true  // →
     default: break
     }
+    if view == filesView, filesKey(event.characters ?? "", deleting: deleting) { return true }
     switch event.characters ?? "" {
     case "j": move(from: r, by: 1)
     case "k": move(from: r, by: -1)
@@ -1449,7 +1675,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     case "s": startNaming()
     case "/", "i": setNormal(false)
     case "q": exit(1)
-    case "1", "2", "3": setView(Int(event.characters!)! - 1)
+    case "1", "2", "3", "4": setView(Int(event.characters!)! - 1)
     default: break
     }
     return true
@@ -1457,7 +1683,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
   /// h / l: fold and unfold saved groups; in the tab views, the previous / next section.
   func sideways(_ forward: Bool) {
-    if view == 2 {
+    if view == filesView {
+      if forward { openSelectedFile() } else { goUp() }
+    } else if view == 2 {
       if !disclose(forward) { NSSound.beep() }
     } else {
       jumpSection(by: forward ? 1 : -1)
@@ -1614,8 +1842,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   func handleCommand(_ event: NSEvent) -> Bool {
     let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
     guard flags.contains(.command), !flags.contains(.control), !flags.contains(.option) else { return false }
+    if view == filesView, browsing, filesCommand(event.keyCode) { return true }
     switch event.keyCode {
-    case 18, 19, 20:  // 1 2 3
+    case 18, 19, 20, 21:  // 1 2 3 4
       setView(Int(event.keyCode) - 18)
     case 12, 13, 14, 15:  // Q W E R: the recent tabs
       guard browsing else { return false }
@@ -1648,7 +1877,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     var keys: [(String, String)]
     switch mode {
     case .naming: keys = [("↵", "save"), ("⌘↵", "save & close tabs"), ("esc", "back")]
-    case .renaming: keys = [("↵", "rename"), ("esc", "back")]
+    case .renaming, .renamingFile: keys = [("↵", "rename"), ("esc", "back")]
+    case .creatingFile: keys = [("↵", "create"), ("esc", "back")]
     case .choosing:
       let r = table.selectedRow
       var isNew = false
@@ -1659,6 +1889,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       var isNew = false
       if r >= 0, r < items.count, case .newGroup = items[r] { isNew = true }
       keys = [("↵", isNew ? "create group & paste" : "paste into this group"), ("esc", "back")]
+    case .browse where view == filesView:
+      keys = fileHints()
     case .browse:
       let r = table.selectedRow
       if r >= 0, r < items.count, case .app(let i) = items[r] {
@@ -1716,7 +1948,10 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     hints.attributedStringValue = out
   }
 
-  func tableViewSelectionDidChange(_ notification: Notification) { updateHints() }
+  func tableViewSelectionDidChange(_ notification: Notification) {
+    updateHints()
+    if view == filesView { updatePreview() }
+  }
 
   func windowDidResignKey(_ note: Notification) {
     if options.snapshot == nil, !leaving { exit(1) }
@@ -1733,6 +1968,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     case .gap: return 8
     case .newGroup: return 36
     case .app, .recent: return 34
+    case .file: return 32
+    case .crumb: return 32
     case .row(let i, _): return rows[i].kind == .group ? 38 : 34
     }
   }
@@ -1835,6 +2072,64 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     switch items[row] {
     case .gap:
       return NSView()
+
+    case .crumb(let prefix, let path):
+      let cell = NSView()
+      let text = NSMutableAttributedString(
+        string: prefix.isEmpty ? "" : prefix.uppercased() + "  ",
+        attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.dim, .kern: 0.6])
+      let cut = path.range(of: "/", options: .backwards).map { path.index(after: $0.lowerBound) } ?? path.startIndex
+      text.append(
+        NSAttributedString(
+          string: String(path[..<cut]), attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: options.dim]))
+      text.append(
+        NSAttributedString(
+          string: String(path[cut...]),
+          attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: options.fg]))
+      let title = NSTextField(labelWithAttributedString: text)
+      title.lineBreakMode = .byTruncatingHead
+      title.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(title)
+      NSLayoutConstraint.activate([
+        title.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 20),
+        title.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -20),
+        title.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -6),
+      ])
+      return cell
+
+    case .file(let i):
+      let entry = fileRows[i]
+      let icon = NSImageView()
+      icon.imageScaling = .scaleProportionallyUpOrDown
+      icon.image = appIcon(entry.url.path)
+      let mark = fileClip.first { $0.url == entry.url }
+      let detail = NSMutableAttributedString()
+      if let mark {
+        detail.append(
+          NSAttributedString(
+            string: mark.cut ? "✂ cut   " : "⧉ copied   ",
+            attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.accent]))
+        if mark.cut { icon.alphaValue = 0.4 }
+      }
+      var info = entry.note
+      if info.isEmpty {
+        let size = entry.isDir ? "" : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file) + "   "
+        info = size + shortDate(entry.modified)
+      }
+      detail.append(
+        highlighted(info, font: .systemFont(ofSize: 12), color: options.dim, lineBreak: .byTruncatingHead))
+      let style = NSMutableParagraphStyle()
+      style.lineBreakMode = entry.note.isEmpty ? .byTruncatingTail : .byTruncatingHead
+      detail.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: detail.length))
+      let faded = mark?.cut == true || entry.hidden
+      let title = highlighted(
+        entry.name, font: .systemFont(ofSize: 14, weight: entry.isDir ? .medium : .regular),
+        color: faded ? options.dim : options.fg, lineBreak: .byTruncatingMiddle)
+      if entry.isDir {
+        title.append(
+          NSAttributedString(string: "/", attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: options.dim]))
+      }
+      return line(icon: icon, title: title, detail: detail, indent: 0)
 
     case .header(let text):
       let cell = NSView()
@@ -2019,6 +2314,613 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     view.cacheDisplay(in: view.bounds, to: rep)
     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     exit(0)
+  }
+}
+
+
+// MARK: - Files view (⌘4), after yazi
+
+extension Controller {
+  var selectedFile: FileEntry? {
+    let r = table.selectedRow
+    guard r >= 0, r < items.count, case .file(let i) = items[r] else { return nil }
+    return fileRows[i]
+  }
+
+  func loadFolder() {
+    if let list = listFolder(cwd) {
+      folder = list
+      folderError = false
+    } else {
+      folder = []
+      folderError = true
+    }
+    folderLoaded = true
+  }
+
+  func fileMatches(_ text: String) -> Bool {
+    let f = folded(text)
+    return tokens.allSatisfy { f.contains($0) }
+  }
+
+  func addFiles(_ entries: [FileEntry]) {
+    for e in entries {
+      items.append(.file(fileRows.count))
+      fileRows.append(e)
+    }
+  }
+
+  /// Nothing typed: the folder, like yazi's middle column. Typing: matches in the
+  /// folder, folders you often visit (zoxide), then deeper hits (fd below this
+  /// folder, Spotlight in your home), which arrive a moment later.
+  func browseFiles() {
+    if !folderLoaded { loadFolder() }
+    if !jumpsLoaded { loadJumps() }
+    fileRows = []
+    let here = tildePath(cwd.path)
+    let visible = folder.filter { showHidden || !$0.hidden }
+    let hiddenCount = folder.count - visible.count
+    if tokens.isEmpty {
+      items.append(.crumb("", path: here))
+      if folderError {
+        items.append(.message("Can’t read this folder — macOS may need to allow it (Privacy & Security → Files and Folders)."))
+      } else if visible.isEmpty {
+        items.append(
+          .message(folder.isEmpty ? "Empty folder.   a creates a file (end the name with / for a folder)." : "Only hidden files here.   . shows them."))
+      }
+      addFiles(visible)
+      setCount("\(visible.count) \(visible.count == 1 ? "item" : "items")" + (hiddenCount > 0 ? "  ·  \(hiddenCount) hidden" : ""))
+      return
+    }
+    let query = tokens.joined(separator: " ")
+    var shown = Set<String>()
+    let hits = visible.filter { fileMatches($0.name) }
+    if !hits.isEmpty {
+      items.append(.crumb("In", path: here))
+      addFiles(hits)
+      hits.forEach { shown.insert($0.url.path) }
+    }
+    let places = jumps.filter { $0 != cwd.path && !shown.contains($0) && fileMatches(tildePath($0)) }.prefix(5)
+      .compactMap { fileEntry(URL(fileURLWithPath: $0), note: tildePath((($0 as NSString).deletingLastPathComponent))) }
+    if !places.isEmpty {
+      items.append(.header("Folders you visit"))
+      addFiles(places)
+      places.forEach { shown.insert($0.url.path) }
+    }
+    if foundQuery == query + "|" + cwd.path {
+      let below = found.filter { $0.url.path.hasPrefix(cwd.path + "/") && !shown.contains($0.url.path) }
+      let elsewhere = found.filter { !$0.url.path.hasPrefix(cwd.path + "/") && !shown.contains($0.url.path) }
+      if !below.isEmpty {
+        items.append(.crumb("Below", path: here))
+        addFiles(Array(below.prefix(40)))
+      }
+      if !elsewhere.isEmpty {
+        items.append(.header("Elsewhere (Spotlight)"))
+        addFiles(Array(elsewhere.prefix(15)))
+      }
+      if items.isEmpty { items.append(.message("Nothing matches “\(field.stringValue)” here, below \(here), or in Spotlight.")) }
+    } else {
+      items.append(.message("Searching below \(here)…"))
+      searchDeeper(query)
+    }
+    setCount("\(fileRows.count) found")
+  }
+
+  /// fd below the folder (skipping Library, node_modules, .git) and Spotlight
+  /// across the home folder, for the longest search word; the other words then
+  /// filter the paths. Debounced; a newer search wins.
+  func searchDeeper(_ query: String) {
+    searchGeneration += 1
+    let generation = searchGeneration
+    let dir = cwd
+    let words = tokens
+    let hidden = showHidden
+    let home = NSHomeDirectory()
+    let key = query + "|" + dir.path
+    guard let longest = words.max(by: { $0.count < $1.count }), longest.count >= 2 else {
+      found = []
+      foundQuery = key
+      return
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+      guard generation == self.searchGeneration else { return }
+      DispatchQueue.global(qos: .userInitiated).async {
+        var paths = runTool([
+          "fd", "--fixed-strings", "--ignore-case", "--absolute-path", "--max-depth", "8", "--max-results", "400",
+          "--exclude", "Library", "--exclude", "node_modules", "--exclude", ".git", "--", longest, dir.path,
+        ])
+        if longest.count >= 3 {
+          paths += runTool(["mdfind", "-onlyin", NSHomeDirectory(), "-name", longest], limit: 300)
+        }
+        var seen = Set<String>()
+        var hits: [(entry: FileEntry, score: (Int, Int, Int))] = []
+        for raw in paths {
+          var path = raw
+          while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+          let parent = (path as NSString).deletingLastPathComponent
+          guard !path.isEmpty, parent != dir.path, seen.insert(path).inserted else { continue }
+          // Skip app internals and dependencies (unless browsing there, or hidden files are shown).
+          let inside = path.dropFirst(dir.path.count)
+          if !hidden, path.hasPrefix(home + "/Library/") && !dir.path.hasPrefix(home + "/Library")
+            || inside.contains("/node_modules/") || inside.contains("/.")
+          {
+            continue
+          }
+          let name = folded((path as NSString).lastPathComponent)
+          let shortPath = folded(tildePath(path))
+          guard words.allSatisfy({ shortPath.contains($0) }) else { continue }
+          guard let entry = fileEntry(URL(fileURLWithPath: path), note: tildePath(parent)) else { continue }
+          // Name hits first, then shallower, then shorter names.
+          let inName = words.allSatisfy { name.contains($0) } ? 0 : 1
+          hits.append((entry, (inName, path.split(separator: "/").count, name.count)))
+        }
+        hits.sort { $0.score < $1.score }
+        DispatchQueue.main.async {
+          guard generation == self.searchGeneration else { return }
+          self.found = hits.map(\.entry)
+          self.foundQuery = key
+          let keep = self.selectedFile?.url
+          self.filter()
+          if let keep { self.selectFile(keep.lastPathComponent, path: keep.path) }
+        }
+      }
+    }
+  }
+
+  /// zoxide's folders (most used first) for the search; empty without zoxide.
+  func loadJumps() {
+    jumpsLoaded = true
+    DispatchQueue.global(qos: .userInitiated).async {
+      let list = runTool(["zoxide", "query", "--list"], limit: 500)
+      DispatchQueue.main.async {
+        self.jumps = list
+        if self.view == filesView, !self.tokens.isEmpty, self.browsing { self.filter() }
+      }
+    }
+  }
+
+  func selectFile(_ name: String, path: String? = nil) {
+    guard
+      let r = items.firstIndex(where: {
+        if case .file(let i) = $0 { return path.map { fileRows[i].url.path == $0 } ?? (fileRows[i].name == name) }
+        return false
+      })
+    else { return }
+    select(r)
+    table.scrollRowToVisible(r)
+  }
+
+  /// Back on the row last selected in this folder.
+  func reselectCursor() {
+    if tokens.isEmpty, let name = cursor[cwd.path] { selectFile(name) }
+  }
+
+  /// Into `dir`, on `name` (else where you were last time). Ends a search.
+  func cd(_ dir: URL, select name: String? = nil) {
+    if let here = selectedFile, field.stringValue.isEmpty { cursor[cwd.path] = here.name }
+    cwd = dir.standardizedFileURL
+    loadFolder()
+    field.stringValue = ""
+    filter()
+    scrollToTop()
+    if let want = name ?? cursor[cwd.path] { selectFile(want) }
+    if let path = options.filesState { try? (cwd.path + "\n").write(toFile: path, atomically: true, encoding: .utf8) }
+    let visited = cwd.path
+    DispatchQueue.global().async { _ = runTool(["zoxide", "add", "--", visited], limit: 1) }  // yazi does the same
+  }
+
+  func goUp() {
+    guard cwd.path != "/" else { NSSound.beep(); return }
+    cd(cwd.deletingLastPathComponent(), select: cwd.lastPathComponent)
+  }
+
+  /// l / → / ↵: into a folder, or open the file in its app.
+  func openSelectedFile() {
+    guard let entry = selectedFile else { NSSound.beep(); return }
+    if entry.isDir {
+      cd(entry.url)
+    } else {
+      leaving = true
+      window.orderOut(nil)
+      if let path = options.filesState { try? (cwd.path + "\n").write(toFile: path, atomically: true, encoding: .utf8) }
+      NSWorkspace.shared.open(entry.url, configuration: NSWorkspace.OpenConfiguration()) { _, _ in exit(0) }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 3) { exit(0) }
+    }
+  }
+
+  func revealInFinder() {
+    let url = selectedFile?.url ?? cwd
+    leaving = true
+    window.orderOut(nil)
+    NSWorkspace.shared.activateFileViewerSelecting([url])
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { exit(0) }
+  }
+
+  // MARK: File operations
+
+  /// x / y: mark for p (again: unmark), then on to the next row. y also puts the
+  /// copied files on the clipboard, so ⌘V pastes them in Finder, Mail or Slack.
+  func clipFile(cut: Bool) {
+    let r = table.selectedRow
+    guard let entry = selectedFile else { NSSound.beep(); return }
+    if let n = fileClip.firstIndex(where: { $0.url == entry.url }) {
+      if fileClip[n].cut == cut { fileClip.remove(at: n) } else { fileClip[n].cut = cut }
+    } else {
+      fileClip.append((entry.url, cut))
+    }
+    let copies = fileClip.filter { !$0.cut }.map { $0.url as NSURL }
+    if !cut, !copies.isEmpty {
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.writeObjects(copies)
+    }
+    refreshMarks()
+    move(from: r, by: 1)
+    let n = fileClip.count
+    toast(n == 0 ? "Nothing marked" : "\(n) \(n == 1 ? "item" : "items") \(fileClip.allSatisfy(\.cut) ? "cut" : fileClip.allSatisfy { !$0.cut } ? "copied" : "marked") — p pastes here or in any folder")
+  }
+
+  /// p: the marked files into this folder (cut ones move, copied ones are copied;
+  /// a taken name gets _1, _2 …).
+  func pasteFiles() {
+    guard !fileClip.isEmpty else {
+      toast("Nothing to paste — x cuts, y copies")
+      NSSound.beep()
+      return
+    }
+    let target = cwd
+    let marked = fileClip
+    fileClip = []
+    actionQueue.async {
+      let fm = FileManager.default
+      var done = 0
+      var first: String?
+      var problem: String?
+      for (url, cut) in marked {
+        if target.path == url.path || target.path.hasPrefix(url.path + "/") {
+          problem = "Can’t paste a folder into itself"
+          continue
+        }
+        if cut, url.deletingLastPathComponent().path == target.path {
+          done += 1
+          continue
+        }
+        let dest = freeURL(target.appendingPathComponent(url.lastPathComponent))
+        do {
+          if cut { try fm.moveItem(at: url, to: dest) } else { try fm.copyItem(at: url, to: dest) }
+          done += 1
+          first = first ?? dest.lastPathComponent
+        } catch {
+          problem = error.localizedDescription
+        }
+      }
+      let moved = marked.allSatisfy(\.cut)
+      DispatchQueue.main.async {
+        self.loadFolder()
+        self.filter()
+        if let first { self.selectFile(first) }
+        self.toast(problem ?? "\(moved ? "Moved" : "Pasted") \(done) \(done == 1 ? "item" : "items")")
+      }
+    }
+  }
+
+  /// dd / ⌫ / ⌘⌫: to the Trash (u brings it back).
+  func trashSelected() {
+    guard let entry = selectedFile else { NSSound.beep(); return }
+    let r = table.selectedRow
+    do {
+      var landed: NSURL?
+      try FileManager.default.trashItem(at: entry.url, resultingItemURL: &landed)
+      if let landed = landed as URL? { lastTrash = (entry.url, landed) }
+      fileClip.removeAll { $0.url == entry.url }
+      loadFolder()
+      found.removeAll { $0.url == entry.url }
+      filter(keep: r)
+      toast("Moved to Trash — u undoes")
+    } catch {
+      toast(error.localizedDescription)
+    }
+  }
+
+  func undoTrash() {
+    guard let (from, to) = lastTrash else { toast("Nothing to undo"); NSSound.beep(); return }
+    do {
+      try FileManager.default.moveItem(at: to, to: freeURL(from))
+      lastTrash = nil
+      if from.deletingLastPathComponent().path == cwd.path {
+        loadFolder()
+        filter()
+        selectFile(from.lastPathComponent)
+      }
+      toast("Restored \(from.lastPathComponent)")
+    } catch {
+      toast(error.localizedDescription)
+    }
+  }
+
+  func startFileRename() {
+    guard let entry = selectedFile else { NSSound.beep(); return }
+    enter(.renamingFile(entry.url), text: entry.name, placeholder: "New name")
+    // Select the name without its extension, like Finder.
+    if !entry.isDir, let editor = field.currentEditor() {
+      let base = (entry.name as NSString).deletingPathExtension
+      if !base.isEmpty { editor.selectedRange = NSRange(location: 0, length: (base as NSString).length) }
+    }
+  }
+
+  func renameFile(_ url: URL) {
+    let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+    guard !name.isEmpty, !name.contains("/") else { NSSound.beep(); return }
+    let dest = url.deletingLastPathComponent().appendingPathComponent(name)
+    if dest.path != url.path {
+      if FileManager.default.fileExists(atPath: dest.path), dest.path.lowercased() != url.path.lowercased() {
+        toast("“\(name)” already exists")
+        NSSound.beep()
+        return
+      }
+      do { try FileManager.default.moveItem(at: url, to: dest) } catch {
+        toast(error.localizedDescription)
+        return
+      }
+    }
+    fileClip.removeAll { $0.url == url }
+    leaveMode()
+    loadFolder()
+    filter()
+    selectFile(name)
+  }
+
+  func createFile() {
+    let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+    guard !name.isEmpty, !name.hasPrefix("/") else { NSSound.beep(); return }
+    let fm = FileManager.default
+    let url = cwd.appendingPathComponent(name)
+    if fm.fileExists(atPath: url.path) {
+      toast("“\(name)” already exists")
+      NSSound.beep()
+      return
+    }
+    do {
+      if name.hasSuffix("/") {
+        try fm.createDirectory(at: url, withIntermediateDirectories: true)
+      } else {
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard fm.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+      }
+    } catch {
+      toast(error.localizedDescription)
+      return
+    }
+    leaveMode()
+    loadFolder()
+    filter()
+    selectFile(String(name.split(separator: "/").first ?? ""))
+    toast("Created \(name)")
+  }
+
+  func copyPath() {
+    let path = selectedFile?.url.path ?? cwd.path
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(path, forType: .string)
+    toast("Path copied")
+  }
+
+  // MARK: Keys
+
+  /// Navigation-mode keys in Files (yazi's, mostly). False: not a Files key.
+  func filesKey(_ key: String, deleting: Bool) -> Bool {
+    switch key {
+    case "h", "-": goUp()
+    case "l", "o": openSelectedFile()
+    case "x": clipFile(cut: true)
+    case "y": clipFile(cut: false)
+    case "p", "P": pasteFiles()
+    case "d":
+      if deleting {
+        trashSelected()
+      } else if selectedFile != nil {
+        pendingD = true
+        updateHints()
+      } else {
+        NSSound.beep()
+      }
+    case "D": trashSelected()
+    case "u": undoTrash()
+    case "r": startFileRename()
+    case "a": enter(.creatingFile, text: "", placeholder: "new-file.md, or folder/")
+    case ".":
+      showHidden.toggle()
+      let keep = selectedFile?.name
+      filter()
+      if let keep { selectFile(keep) }
+      toast(showHidden ? "Showing hidden files" : "Hiding hidden files")
+    case "~": cd(URL(fileURLWithPath: NSHomeDirectory()))
+    case "c": copyPath()
+    case "O": revealInFinder()
+    case "z": setNormal(false)  // the search covers zoxide's folders
+    case "s": NSSound.beep()  // save section: tabs only
+    default: return false
+    }
+    return true
+  }
+
+  /// ⌘-keys in Files. False: not a Files key.
+  func filesCommand(_ keyCode: UInt16) -> Bool {
+    switch keyCode {
+    case 126: goUp()  // ⌘↑, as in Finder
+    case 125: openSelectedFile()  // ⌘↓
+    case 31: revealInFinder()  // ⌘O
+    case 45: startFileRename()  // ⌘N
+    case 51:  // ⌘⌫
+      guard normal || field.stringValue.isEmpty else { return false }
+      trashSelected()
+    case 1, 5: NSSound.beep()  // ⌘S ⌘G: tabs only
+    default: return false
+    }
+    return true
+  }
+
+  func fileHints() -> [(String, String)] {
+    let entry = selectedFile
+    var keys: [(String, String)] = []
+    if normal, pendingD { return [("d", "again: move to Trash")] }
+    if normal {
+      if let entry {
+        keys = [("l", entry.isDir ? "open folder" : "open"), ("h", "up")]
+        keys += fileClip.isEmpty ? [("x", "cut"), ("y", "copy")] : [("p", "paste \(fileClip.count) here")]
+        keys += [("dd", "trash"), ("r", "rename"), ("a", "new")]
+      } else {
+        keys = [("h", "up"), ("a", "new file")]
+        if !fileClip.isEmpty { keys.append(("p", "paste \(fileClip.count) here")) }
+      }
+      keys.append(fileClip.isEmpty ? ("/", "search") : ("esc", "clear"))
+    } else {
+      if let entry {
+        keys = [("↵", entry.isDir ? "open folder" : "open")]
+        if field.stringValue.isEmpty { keys += [("←", "up")] + (entry.isDir ? [("→", "in")] : []) }
+      } else {
+        keys = [("⌘↑", "up")]
+      }
+      keys += [("⌘O", "show in Finder"), ("esc", "navigate")]
+    }
+    return keys
+  }
+}
+
+// MARK: - Files preview (yazi's right column)
+
+extension Controller {
+  func buildPreview() {
+    let divider = NSView()
+    divider.wantsLayer = true
+    divider.layer?.backgroundColor = options.sel.cgColor
+    previewTitle.font = .systemFont(ofSize: 14, weight: .semibold)
+    previewTitle.textColor = options.fg
+    previewTitle.lineBreakMode = .byTruncatingMiddle
+    previewMeta.font = .systemFont(ofSize: 11)
+    previewMeta.textColor = options.dim
+    previewMeta.lineBreakMode = .byTruncatingTail
+    previewImage.imageScaling = .scaleProportionallyDown
+    previewImage.imageAlignment = .alignTop
+    previewText.isEditable = false
+    previewText.isSelectable = false
+    previewText.drawsBackground = false
+    previewText.textContainerInset = .zero
+    previewText.textContainer?.lineFragmentPadding = 0
+    // No wrapping: long lines are cut at the edge, like a terminal preview.
+    previewText.textContainer?.widthTracksTextView = false
+    previewText.textContainer?.containerSize = NSSize(width: 100_000, height: 100_000)
+    previewText.isHorizontallyResizable = false
+    let clip = NSView()  // keeps the text inside the pane
+    clip.wantsLayer = true
+    clip.layer?.masksToBounds = true
+    for view in [divider, previewTitle, previewMeta, clip] as [NSView] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      previewPane.addSubview(view)
+    }
+    for view in [previewImage, previewText] as [NSView] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      clip.addSubview(view)
+    }
+    NSLayoutConstraint.activate([
+      divider.leadingAnchor.constraint(equalTo: previewPane.leadingAnchor),
+      divider.topAnchor.constraint(equalTo: previewPane.topAnchor),
+      divider.bottomAnchor.constraint(equalTo: previewPane.bottomAnchor),
+      divider.widthAnchor.constraint(equalToConstant: 1),
+      previewTitle.topAnchor.constraint(equalTo: previewPane.topAnchor, constant: 16),
+      previewTitle.leadingAnchor.constraint(equalTo: previewPane.leadingAnchor, constant: 18),
+      previewTitle.trailingAnchor.constraint(lessThanOrEqualTo: previewPane.trailingAnchor, constant: -18),
+      previewMeta.topAnchor.constraint(equalTo: previewTitle.bottomAnchor, constant: 3),
+      previewMeta.leadingAnchor.constraint(equalTo: previewTitle.leadingAnchor),
+      previewMeta.trailingAnchor.constraint(lessThanOrEqualTo: previewPane.trailingAnchor, constant: -18),
+      clip.topAnchor.constraint(equalTo: previewMeta.bottomAnchor, constant: 12),
+      clip.leadingAnchor.constraint(equalTo: previewTitle.leadingAnchor),
+      clip.trailingAnchor.constraint(equalTo: previewPane.trailingAnchor, constant: -18),
+      clip.bottomAnchor.constraint(equalTo: previewPane.bottomAnchor, constant: -12),
+      previewImage.topAnchor.constraint(equalTo: clip.topAnchor),
+      previewImage.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+      previewImage.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
+      previewImage.heightAnchor.constraint(lessThanOrEqualTo: clip.heightAnchor),
+      previewText.topAnchor.constraint(equalTo: clip.topAnchor),
+      previewText.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+      previewText.widthAnchor.constraint(equalToConstant: 2000),
+      previewText.bottomAnchor.constraint(equalTo: clip.bottomAnchor),
+    ])
+  }
+
+  func showPreviewText(_ text: String, mono: Bool) {
+    previewImage.isHidden = true
+    previewImage.image = nil
+    previewText.isHidden = false
+    let style = NSMutableParagraphStyle()
+    style.lineBreakMode = .byClipping
+    style.lineSpacing = mono ? 1 : 4
+    previewText.textStorage?.setAttributedString(
+      NSAttributedString(
+        string: text,
+        attributes: [
+          .font: mono ? NSFont.monospacedSystemFont(ofSize: 11, weight: .regular) : NSFont.systemFont(ofSize: 12),
+          .foregroundColor: mono ? options.fg.withAlphaComponent(0.85) : options.dim, .paragraphStyle: style,
+        ]))
+  }
+
+  func showPreviewImage(_ image: NSImage?) {
+    previewText.isHidden = true
+    previewImage.isHidden = image == nil
+    previewImage.image = image
+  }
+
+  /// The first lines of a text file; nil for anything that isn't text.
+  func textHead(_ url: URL, size: Int64) -> String? {
+    guard size > 0, let handle = try? FileHandle(forReadingFrom: url) else { return size == 0 ? "" : nil }
+    defer { try? handle.close() }
+    let data = handle.readData(ofLength: 12_000)
+    if data.contains(0) { return nil }
+    // UTF-8 (the read may end inside a character: allow up to 3 bytes off the end).
+    guard var text = (0...3).lazy.compactMap({ String(data: data.dropLast($0), encoding: .utf8) }).first
+    else { return nil }
+    text = text.replacingOccurrences(of: "\t", with: "  ")
+    return text.split(separator: "\n", maxSplits: 80, omittingEmptySubsequences: false).prefix(80).joined(separator: "\n")
+  }
+
+  func updatePreview() {
+    previewGeneration += 1
+    let generation = previewGeneration
+    guard let entry = selectedFile else {
+      previewTitle.stringValue = tildePath(cwd.path)
+      previewMeta.stringValue = ""
+      showPreviewText("", mono: false)
+      return
+    }
+    previewTitle.stringValue = entry.name + (entry.isDir ? "/" : "")
+    let kind = (try? entry.url.resourceValues(forKeys: [.localizedTypeDescriptionKey]))?.localizedTypeDescription ?? ""
+    let when = shortDate(entry.modified)
+    if entry.isDir {
+      let inside = (try? FileManager.default.contentsOfDirectory(at: entry.url, includingPropertiesForKeys: fileKeys)) ?? []
+      let list = inside.compactMap { fileEntry($0) }.filter { showHidden || !$0.hidden }.sorted(by: fileOrder)
+      previewMeta.stringValue = [kind, "\(list.count) \(list.count == 1 ? "item" : "items")", when].filter { !$0.isEmpty }
+        .joined(separator: "  ·  ")
+      showPreviewText(
+        list.isEmpty ? "Empty folder" : list.prefix(60).map { $0.name + ($0.isDir ? "/" : "") }.joined(separator: "\n"),
+        mono: false)
+      return
+    }
+    let size = ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
+    previewMeta.stringValue = [kind, size, when].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+    if let text = textHead(entry.url, size: entry.size) {
+      showPreviewText(text.isEmpty ? "Empty file" : text, mono: !text.isEmpty)
+      return
+    }
+    // Images, PDFs, documents, videos …: the thumbnail Quick Look makes; else the file's icon.
+    showPreviewImage(NSWorkspace.shared.icon(forFile: entry.url.path))
+    let scale = window.backingScaleFactor
+    let request = QLThumbnailGenerator.Request(
+      fileAt: entry.url, size: CGSize(width: 340, height: 420), scale: scale, representationTypes: .thumbnail)
+    QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { thumbnail, _ in
+      guard let image = thumbnail?.nsImage else { return }
+      DispatchQueue.main.async {
+        if generation == self.previewGeneration { self.showPreviewImage(image) }
+      }
+    }
   }
 }
 

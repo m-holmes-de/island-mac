@@ -1,5 +1,5 @@
 #!/bin/bash
-# island:summary=Portal (⌘Space): open apps, jump to any Chrome tab, keep and reopen saved tab groups.
+# island:summary=Portal (⌘Space): open apps, jump to any Chrome tab, keep and reopen saved tab groups, browse files.
 #
 # Bound to ⌘Space in AeroSpace (Spotlight moves to Option+Space). Typing finds
 # apps first (the picker lists them itself), then tabs and saved groups. Shows
@@ -8,6 +8,8 @@
 #   ⌘1 Categories   — by site, from ~/.config/island-mac/tab-categories.conf
 #   ⌘2 Workspaces   — by Chrome window, labelled with its AeroSpace workspace
 #   ⌘3 Saved groups — the groups in ~/.config/island-mac/tab-groups/, with their tabs
+#   ⌘4 Files        — a file browser after yazi (h/l up/in, preview, x y p dd), done
+#                     by the picker itself; it reopens in the folder you left
 # Enter jumps to a tab, opens a saved tab (or jumps to it when it is already
 # open) or reopens a whole group. ⌘G adds a tab to a group (or moves a saved tab
 # to another), ⌘S saves a section, ⌘N renames, ⌘⌫ closes or removes. "Recent" (the
@@ -35,6 +37,7 @@ PICKER="$STATE_DIR/bin/island-picker"
 GROUPS_DIR="${ISLAND_TAB_GROUPS:-$HOME/.config/island-mac/tab-groups}"
 TRASH_DIR="$STATE_DIR/tab-groups-trash"
 VIEW_FILE="$STATE_DIR/chrome-tabs-view"
+FILES_FILE="$STATE_DIR/portal-files-dir"  # the folder the Files view was last in
 RECENT_FILE="$STATE_DIR/recent-tabs"  # <epoch> TAB <url>: tabs the portal jumped to
 CHROME_DIR="$HOME/Library/Application Support/Google/Chrome"
 RULES="$HOME/.config/island-mac/tab-categories.conf"
@@ -609,7 +612,8 @@ if [[ -x $PICKER ]]; then
   # has answered. "${colors[@]+...}": an empty array is "unbound" under bash 3.2.
   result=$(build_rows "$pid" |
     "$PICKER" --prompt "Search apps, tabs and saved groups" ${colors[@]+"${colors[@]}"} \
-      --view "$view" --view-state "$VIEW_FILE" --action "$self" || true)
+      --view "$view" --view-state "$VIEW_FILE" --action "$self" \
+      --files-dir "$(cat "$FILES_FILE" 2>/dev/null || echo "$HOME")" --files-state "$FILES_FILE" || true)
 elif [[ -n $pid ]] && command -v choose >/dev/null 2>&1; then
   tabs_file=$(mktemp -t island-portal)
   trap 'rm -f "$tabs_file"' EXIT

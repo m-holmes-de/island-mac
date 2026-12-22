@@ -66,6 +66,7 @@ below or by clicking them in the footer; the last one is remembered):
 | **⌘1 Categories** | Open tabs sorted by site (Area9 Studio, Mail & Calendar, Docs & Drive, Code, Local dev, AI…), from `~/.config/island-mac/tab-categories.conf`. Tabs no rule matches are grouped by domain, or under "Other" |
 | **⌘2 Workspaces** | Open tabs grouped by Chrome window, labelled with the window's AeroSpace workspace |
 | **⌘3 Saved groups** | Your saved groups, collapsed to one row each with how many of their tabs are open ("● 7 open"). → shows a group's tabs, ← hides them again (or click the arrow); while you search, matching groups open by themselves. Tabs that are open right now are marked "● open" |
+| **⌘4 Files** | A file browser after yazi, with a preview column — see "Files (⌘4)" below |
 
 | Keys | On | Action |
 |---|---|---|
@@ -105,7 +106,7 @@ goes back to typing.
 | r | Rename a group or a tab in one |
 | a (or m) | Add a tab to a group / move a tab to another group |
 | s | Save the section as a group |
-| 1 2 3 | Categories / Workspaces / Saved groups |
+| 1 2 3 4 | Categories / Workspaces / Saved groups / Files |
 | Esc | Drop what was cut or copied; with nothing cut, close the portal |
 
 **Cut and paste.** Cutting marks a tab (✂ cut) and nothing happens until you paste:
@@ -115,7 +116,39 @@ was. Cut tabs can be collected across views and searches before pasting. Pages
 already in the group are not added twice. Add, rename and the paste chooser return
 to navigation mode when they started there.
 
-**Files.** Each group is a plain text file in `~/.config/island-mac/tab-groups/`
+**Files (⌘4).** A file browser inside the portal, modelled on yazi: the folder's
+contents (folders first, natural order) on the left, a preview of the selection on
+the right — the start of a text file, a Quick Look thumbnail for images, PDFs and
+documents, or a folder's contents. It reopens in the folder you left it in.
+Typing searches: matches in this folder, folders you often visit (from `zoxide`,
+which the portal also feeds), files below this folder (`fd`, skipping `Library`,
+`node_modules` and dot-folders) and, for three letters or more, Spotlight across
+your home folder. While typing: Enter opens (a folder: goes into it), ← / → go up
+and in when the field is empty, ⌘↑ / ⌘↓ up and in, ⌘O shows it in Finder, ⌘N
+renames, ⌘⌫ moves it to the Trash. Esc switches to navigation mode:
+
+| Key | Action |
+|---|---|
+| j / k, g / G | Down / up, first / last |
+| h (or -) / l | Up to the parent folder (landing on the folder you came from) / into a folder, or open a file in its app |
+| Enter, o | Open, as l |
+| x / y | Cut / copy (again: unmark), then the next row; y also puts the files on the clipboard for ⌘V in Finder, Mail, Slack |
+| p | Paste here: cut files move, copied ones are copied; a taken name becomes `name_1.ext` |
+| dd (or ⌫, D) | Move to the Trash |
+| u | Put the last trashed item back |
+| r | Rename (the name without its extension is preselected) |
+| a | New file; end the name with `/` for a folder (`notes/2026/` makes both) |
+| . | Show / hide hidden files |
+| ~ | Home folder |
+| c | Copy the path |
+| O | Show in Finder |
+| z, / | Search |
+| Esc | Drop what was cut or copied; with nothing marked, close the portal |
+
+On first use in `Documents`, `Desktop` or `Downloads` macOS may ask whether
+AeroSpace (which starts the portal) may access that folder.
+
+**Group files.** Each group is a plain text file in `~/.config/island-mac/tab-groups/`
 (`# name:` and `# saved:` lines, then `<title> TAB <url>` per tab), so groups can be
 edited by hand, synced or written by other tools. Deleted groups go to
 `~/.local/state/island-mac/tab-groups-trash/`. To change the categories, edit

@@ -36,7 +36,8 @@ the same migration-based, idempotent install architecture. User-facing docs:
 - `island-portal` - The portal on ⌘Space (`cmd-space` in AeroSpace; Spotlight is moved
   to Option+Space): apps (listed by the picker itself), all open Chrome tabs by category
   (`~/.config/island-mac/tab-categories.conf`) or AeroSpace workspace, and saved tab
-  groups (`~/.config/island-mac/tab-groups/*.tabs`). The picker's live actions call back
+  groups (`~/.config/island-mac/tab-groups/*.tabs`), plus a yazi-style file browser (⌘4,
+  done by the picker itself in Swift). The picker's live actions call back
   into it as `island-portal --do <verb> ...` and reload with `island-portal --rows`.
   `island-chrome-tabs` is its old name, kept as an alias
 - `island-picker-build` - Compiles `native/island-picker.swift` (the picker popup)
