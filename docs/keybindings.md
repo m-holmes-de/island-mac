@@ -156,7 +156,7 @@ edited by hand, synced or written by other tools. Deleted groups go to
 wins (see the comments in the file).
 
 **Look.** The popup is frosted glass — whatever is behind it, blurred — tinted with
-the active theme and lit by soft glows in the theme's colours; the selection is an
+the active theme (85%) and lit by faint glows in the theme's colours; the selection is an
 accent-to-iris gradient and each saved group gets a colour of its own. It follows
 `island` theme switches. For the flat theme colour instead, set
 `ISLAND_PORTAL_STYLE=solid` in the environment AeroSpace starts it with.

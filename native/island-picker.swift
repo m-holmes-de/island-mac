@@ -54,7 +54,7 @@
 // Options: --bg --fg --dim --sel --accent <hex>   theme colours (default: system look)
 //          --palette <hex,hex,…>                  the theme's other colours (iris, foam, gold, love, rose)
 //          --style glass|solid                    frosted glass with glows (default), or the flat --bg
-//          --tint <0-1>                           how much of --bg lies over the glass (0.68)
+//          --tint <0-1>                           how much of --bg lies over the glass (0.85)
 //          --capture <file.png>                   show, then screenshot the real window (for development)
 //          --prompt <text>                        placeholder of the search field
 //          --query <text>                         initial filter
@@ -105,7 +105,7 @@ struct Options {
   var filesState: String?
   var palette: [NSColor] = []  // the theme's other colours (iris, foam, gold, love, rose): glows, group colours
   var glass = true  // frosted, with gradient glows; false: the flat theme colour
-  var tint: CGFloat = 0.68  // how much of the theme colour lies over the frosted glass
+  var tint: CGFloat = 0.85  // how much of the theme colour lies over the frosted glass
   var capture: String?
 }
 
@@ -161,7 +161,7 @@ do {
     case "--files-state": options.filesState = value
     case "--palette": options.palette = value.split(separator: ",").compactMap { color(hex: String($0)) }
     case "--style": options.glass = value != "solid"
-    case "--tint": options.tint = CGFloat(Double(value) ?? 0.68)
+    case "--tint": options.tint = CGFloat(Double(value) ?? 0.85)
     case "--capture": options.capture = value
     default: break
     }
@@ -469,8 +469,8 @@ final class RowView: NSTableRowView {
     }
     // Glass: a gradient pill, accent into iris, with a bright rim.
     let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 8.5, dy: 1.5), xRadius: 10, yRadius: 10)
-    NSGradient(colors: [options.accent.withAlphaComponent(0.46), hue(0).withAlphaComponent(0.20)])?.draw(in: pill, angle: 0)
-    options.accent.withAlphaComponent(0.55).setStroke()
+    NSGradient(colors: [options.accent.withAlphaComponent(0.34), hue(0).withAlphaComponent(0.14)])?.draw(in: pill, angle: 0)
+    options.accent.withAlphaComponent(0.42).setStroke()
     pill.lineWidth = 1
     pill.stroke()
   }
@@ -702,9 +702,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   override init() {
     let screen = NSScreen.main ?? NSScreen.screens[0]
     let visible = screen.visibleFrame
-    let size = NSSize(width: min(880, visible.width - 80), height: min(600, visible.height - 80))
+    // Most of the screen (62% × 72%), at least the old 880 × 600, at most 1600 × 1050.
+    let size = NSSize(
+      width: min(max(visible.width * 0.62, 880), 1600, visible.width - 80),
+      height: min(max(visible.height * 0.72, 600), 1050, visible.height - 80))
     let origin = NSPoint(
-      x: visible.midX - size.width / 2, y: visible.midY - size.height / 2 + visible.height * 0.06)
+      x: visible.midX - size.width / 2, y: visible.midY - size.height / 2 + visible.height * 0.02)
     window = KeyPanel(
       contentRect: NSRect(origin: origin, size: size), styleMask: [.borderless, .fullSizeContentView],
       backing: .buffered, defer: false)
@@ -774,7 +777,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     searchPill.wantsLayer = true
     if options.glass {
       searchPill.layer?.cornerRadius = 12
-      searchPill.layer?.backgroundColor = options.fg.withAlphaComponent(0.06).cgColor
+      searchPill.layer?.backgroundColor = options.fg.withAlphaComponent(0.045).cgColor
       searchPill.layer?.borderWidth = 1
       searchPill.layer?.borderColor = options.fg.withAlphaComponent(0.09).cgColor
       glass.contentTintColor = options.accent
@@ -903,12 +906,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       base.addSublayer(layer)
     }
     // Layer y runs up from the bottom.
-    glow(hue(0), 0.38, CGRect(x: w * 0.40, y: h * 0.20, width: w * 0.95, height: h * 1.25))
-    glow(options.accent, 0.32, CGRect(x: -w * 0.40, y: -h * 0.55, width: w * 0.95, height: h * 1.1))
-    glow(hue(1), 0.14, CGRect(x: -w * 0.25, y: h * 0.55, width: w * 0.70, height: h * 0.75))
-    glow(hue(3), 0.10, CGRect(x: w * 0.55, y: -h * 0.45, width: w * 0.70, height: h * 0.80))
+    glow(hue(0), 0.20, CGRect(x: w * 0.40, y: h * 0.20, width: w * 0.95, height: h * 1.25))
+    glow(options.accent, 0.16, CGRect(x: -w * 0.40, y: -h * 0.55, width: w * 0.95, height: h * 1.1))
+    glow(hue(1), 0.07, CGRect(x: -w * 0.25, y: h * 0.55, width: w * 0.70, height: h * 0.75))
+    glow(hue(3), 0.05, CGRect(x: w * 0.55, y: -h * 0.45, width: w * 0.70, height: h * 0.80))
     let sheen = CAGradientLayer()
-    sheen.colors = [NSColor.white.withAlphaComponent(0.07).cgColor, NSColor.white.withAlphaComponent(0).cgColor]
+    sheen.colors = [NSColor.white.withAlphaComponent(0.03).cgColor, NSColor.white.withAlphaComponent(0).cgColor]
     sheen.startPoint = CGPoint(x: 0.5, y: 1)
     sheen.endPoint = CGPoint(x: 0.5, y: 0)
     sheen.frame = CGRect(x: 0, y: h - 140, width: w, height: 140)
@@ -917,7 +920,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     rim.frame = base.bounds
     rim.cornerRadius = 18
     rim.borderWidth = 1
-    rim.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
+    rim.borderColor = NSColor.white.withAlphaComponent(0.09).cgColor
     base.addSublayer(rim)
   }
 
