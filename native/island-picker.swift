@@ -52,6 +52,10 @@
 // read-only/immutable, so a running Chrome is not disturbed) — no network.
 //
 // Options: --bg --fg --dim --sel --accent <hex>   theme colours (default: system look)
+//          --palette <hex,hex,…>                  the theme's other colours (iris, foam, gold, love, rose)
+//          --style glass|solid                    frosted glass with glows (default), or the flat --bg
+//          --tint <0-1>                           how much of --bg lies over the glass (0.68)
+//          --capture <file.png>                   show, then screenshot the real window (for development)
 //          --prompt <text>                        placeholder of the search field
 //          --query <text>                         initial filter
 //          --view <0|1|2|3>                       initial view (categories, workspaces, saved, files)
@@ -99,6 +103,40 @@ struct Options {
   var snapshot: String?
   var filesDir: String?
   var filesState: String?
+  var palette: [NSColor] = []  // the theme's other colours (iris, foam, gold, love, rose): glows, group colours
+  var glass = true  // frosted, with gradient glows; false: the flat theme colour
+  var tint: CGFloat = 0.68  // how much of the theme colour lies over the frosted glass
+  var capture: String?
+}
+
+/// The theme's n-th extra colour (iris first), else the accent.
+func hue(_ n: Int) -> NSColor { options.palette.isEmpty ? options.accent : options.palette[n % options.palette.count] }
+
+/// A stable colour per saved group, from the accent and the theme's other colours.
+func groupHue(_ id: String) -> NSColor {
+  let all = [options.accent] + options.palette
+  let hash = id.unicodeScalars.reduce(5381) { ($0 &* 33 &+ Int($1.value)) & 0x7fff_ffff }
+  return all[hash % all.count]
+}
+
+/// A hairline that fades out at both ends.
+final class FadeLine: NSView {
+  let vertical: Bool
+  init(vertical: Bool = false) {
+    self.vertical = vertical
+    super.init(frame: .zero)
+    wantsLayer = true
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override func makeBackingLayer() -> CALayer {
+    let layer = CAGradientLayer()
+    let line = options.glass ? options.fg.withAlphaComponent(0.16) : options.sel
+    layer.colors = options.glass ? [line.withAlphaComponent(0).cgColor, line.cgColor, line.withAlphaComponent(0).cgColor] : [line.cgColor, line.cgColor]
+    layer.locations = options.glass ? [0, 0.5, 1] : [0, 1]
+    layer.startPoint = vertical ? CGPoint(x: 0.5, y: 0) : CGPoint(x: 0, y: 0.5)
+    layer.endPoint = vertical ? CGPoint(x: 0.5, y: 1) : CGPoint(x: 1, y: 0.5)
+    return layer
+  }
 }
 
 var options = Options()
@@ -121,6 +159,10 @@ do {
     case "--snapshot": options.snapshot = value
     case "--files-dir": options.filesDir = value
     case "--files-state": options.filesState = value
+    case "--palette": options.palette = value.split(separator: ",").compactMap { color(hex: String($0)) }
+    case "--style": options.glass = value != "solid"
+    case "--tint": options.tint = CGFloat(Double(value) ?? 0.68)
+    case "--capture": options.capture = value
     default: break
     }
   }
@@ -420,8 +462,17 @@ final class KeyPanel: NSPanel {
 final class RowView: NSTableRowView {
   override func drawSelection(in dirtyRect: NSRect) {
     // Accent-tinted: a theme's own highlight colour is too close to its background.
-    options.accent.withAlphaComponent(0.24).setFill()
-    NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 1), xRadius: 7, yRadius: 7).fill()
+    guard options.glass else {
+      options.accent.withAlphaComponent(0.24).setFill()
+      NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 1), xRadius: 7, yRadius: 7).fill()
+      return
+    }
+    // Glass: a gradient pill, accent into iris, with a bright rim.
+    let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 8.5, dy: 1.5), xRadius: 10, yRadius: 10)
+    NSGradient(colors: [options.accent.withAlphaComponent(0.46), hue(0).withAlphaComponent(0.20)])?.draw(in: pill, angle: 0)
+    options.accent.withAlphaComponent(0.55).setStroke()
+    pill.lineWidth = 1
+    pill.stroke()
   }
   override var isEmphasized: Bool {
     get { true }
@@ -668,27 +719,32 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     window.delegate = self
 
-    // Background: the theme colour when given, else the system's frosted look.
+    // Background. Glass: frosted (what is behind the panel, blurred), tinted with the
+    // theme colour, lit by soft glows in the theme's colours. Solid: the theme colour.
     let root: NSView
     if let bg = options.bg {
-      root = NSView()
-      root.wantsLayer = true
-      root.layer?.backgroundColor = bg.cgColor
-      root.layer?.borderWidth = 1
-      root.layer?.borderColor = options.sel.cgColor
-      // Dark themes need the dark appearance for the caret and scrollers.
+      // Dark themes need the dark appearance for the caret, scrollers and the glass.
       let luminance = 0.2126 * bg.redComponent + 0.7152 * bg.greenComponent + 0.0722 * bg.blueComponent
       window.appearance = NSAppearance(named: luminance < 0.5 ? .darkAqua : .aqua)
-    } else {
+    }
+    if options.glass || options.bg == nil {
       let effect = NSVisualEffectView()
-      effect.material = .popover
+      effect.material = options.bg == nil ? .popover : .hudWindow
+      effect.blendingMode = .behindWindow
       effect.state = .active
       effect.wantsLayer = true
       root = effect
+    } else {
+      root = NSView()
+      root.wantsLayer = true
+      root.layer?.backgroundColor = options.bg!.cgColor
+      root.layer?.borderWidth = 1
+      root.layer?.borderColor = options.sel.cgColor
     }
-    root.layer?.cornerRadius = 14
+    root.layer?.cornerRadius = options.glass ? 18 : 14
     root.layer?.masksToBounds = true
     window.contentView = root
+    if options.glass { addBackdrop(to: root, size: size) }
 
     let glass = NSImageView()
     glass.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
@@ -711,12 +767,18 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     count.setContentHuggingPriority(.required, for: .horizontal)
     count.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-    let rule = NSView()
-    rule.wantsLayer = true
-    rule.layer?.backgroundColor = options.sel.cgColor
-    let footRule = NSView()
-    footRule.wantsLayer = true
-    footRule.layer?.backgroundColor = options.sel.cgColor
+    let rule = FadeLine()
+    let footRule = FadeLine()
+    // Glass: the search field sits in a pill of its own.
+    let searchPill = NSView()
+    searchPill.wantsLayer = true
+    if options.glass {
+      searchPill.layer?.cornerRadius = 12
+      searchPill.layer?.backgroundColor = options.fg.withAlphaComponent(0.06).cgColor
+      searchPill.layer?.borderWidth = 1
+      searchPill.layer?.borderColor = options.fg.withAlphaComponent(0.09).cgColor
+      glass.contentTintColor = options.accent
+    }
 
     let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row"))
     column.resizingMask = .autoresizingMask
@@ -761,18 +823,22 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     buildEmptyState()
     buildPreview()
-    for view in [glass, field, count, rule, scroll, footRule, tabs, hints, emptyState, previewPane] as [NSView] {
+    for view in [searchPill, glass, field, count, rule, scroll, footRule, tabs, hints, emptyState, previewPane] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
     NSLayoutConstraint.activate([
-      glass.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+      searchPill.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+      searchPill.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+      searchPill.topAnchor.constraint(equalTo: root.topAnchor, constant: 9),
+      searchPill.bottomAnchor.constraint(equalTo: rule.topAnchor, constant: -8),
+      glass.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
       glass.centerYAnchor.constraint(equalTo: root.topAnchor, constant: 28),
       glass.widthAnchor.constraint(equalToConstant: 20),
       field.leadingAnchor.constraint(equalTo: glass.trailingAnchor, constant: 10),
       field.centerYAnchor.constraint(equalTo: glass.centerYAnchor),
       field.trailingAnchor.constraint(equalTo: count.leadingAnchor, constant: -12),
-      count.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+      count.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
       count.centerYAnchor.constraint(equalTo: glass.centerYAnchor),
       rule.topAnchor.constraint(equalTo: root.topAnchor, constant: 56),
       rule.heightAnchor.constraint(equalToConstant: 1),
@@ -794,15 +860,75 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       hints.leadingAnchor.constraint(greaterThanOrEqualTo: tabs.trailingAnchor, constant: 16),
       hints.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
       hints.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
-      emptyState.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+      // On the whole panel, not the list: Files narrows the list, and this (hidden)
+      // message would then widen the window.
+      emptyState.centerXAnchor.constraint(equalTo: root.centerXAnchor),
       emptyState.centerYAnchor.constraint(equalTo: scroll.centerYAnchor, constant: -10),
-      emptyState.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -80),
+      emptyState.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -80),
     ])
     listFull = scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor)
     listBeside = scroll.trailingAnchor.constraint(equalTo: previewPane.leadingAnchor)
     styleViewButtons()
     layoutForView()
     filter()
+  }
+
+  /// Section titles: the theme's iris on glass, else dim.
+  var headerColor: NSColor { options.glass ? hue(0).withAlphaComponent(0.9) : options.dim }
+
+  /// Under the glass: the theme colour as a tint, glows in the theme's colours
+  /// (iris top right, accent bottom left, foam behind the search), a sheen along
+  /// the top and a bright rim.
+  func addBackdrop(to root: NSView, size: NSSize) {
+    let backdrop = NSView(frame: NSRect(origin: .zero, size: size))
+    backdrop.autoresizingMask = [.width, .height]
+    backdrop.wantsLayer = true
+    root.addSubview(backdrop)
+    guard let base = backdrop.layer else { return }
+    let w = size.width
+    let h = size.height
+    if let bg = options.bg {
+      let tint = CALayer()
+      tint.frame = base.bounds
+      tint.backgroundColor = bg.withAlphaComponent(options.tint).cgColor
+      base.addSublayer(tint)
+    }
+    func glow(_ color: NSColor, _ alpha: CGFloat, _ rect: CGRect) {
+      let layer = CAGradientLayer()
+      layer.type = .radial
+      layer.colors = [color.withAlphaComponent(alpha).cgColor, color.withAlphaComponent(0).cgColor]
+      layer.startPoint = CGPoint(x: 0.5, y: 0.5)
+      layer.endPoint = CGPoint(x: 1, y: 1)
+      layer.frame = rect
+      base.addSublayer(layer)
+    }
+    // Layer y runs up from the bottom.
+    glow(hue(0), 0.38, CGRect(x: w * 0.40, y: h * 0.20, width: w * 0.95, height: h * 1.25))
+    glow(options.accent, 0.32, CGRect(x: -w * 0.40, y: -h * 0.55, width: w * 0.95, height: h * 1.1))
+    glow(hue(1), 0.14, CGRect(x: -w * 0.25, y: h * 0.55, width: w * 0.70, height: h * 0.75))
+    glow(hue(3), 0.10, CGRect(x: w * 0.55, y: -h * 0.45, width: w * 0.70, height: h * 0.80))
+    let sheen = CAGradientLayer()
+    sheen.colors = [NSColor.white.withAlphaComponent(0.07).cgColor, NSColor.white.withAlphaComponent(0).cgColor]
+    sheen.startPoint = CGPoint(x: 0.5, y: 1)
+    sheen.endPoint = CGPoint(x: 0.5, y: 0)
+    sheen.frame = CGRect(x: 0, y: h - 140, width: w, height: 140)
+    base.addSublayer(sheen)
+    let rim = CALayer()
+    rim.frame = base.bounds
+    rim.cornerRadius = 18
+    rim.borderWidth = 1
+    rim.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
+    base.addSublayer(rim)
+  }
+
+  /// Development: a screenshot of the window as it is on screen (glass included).
+  func capture(to path: String) {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    process.arguments = ["-x", "-o", "-l\(window.windowNumber)", path]
+    try? process.run()
+    process.waitUntilExit()
+    exit(0)
   }
 
   /// Files shows the preview beside the list; the other views use the full width.
@@ -939,14 +1065,16 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         string: viewNames[n],
         attributes: [
           .font: NSFont.systemFont(ofSize: 12, weight: active ? .semibold : .regular),
-          .foregroundColor: active ? options.accent : options.dim,
+          .foregroundColor: active ? (options.glass ? options.fg : options.accent) : options.dim,
         ])
       title.append(
         NSAttributedString(
           string: "  ⌘\(n + 1)",
           attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: options.dim.withAlphaComponent(0.6)]))
       button.attributedTitle = title
-      button.layer?.backgroundColor = active ? options.accent.withAlphaComponent(0.14).cgColor : nil
+      button.layer?.backgroundColor = active ? options.accent.withAlphaComponent(options.glass ? 0.30 : 0.14).cgColor : nil
+      button.layer?.borderWidth = active && options.glass ? 1 : 0
+      button.layer?.borderColor = options.accent.withAlphaComponent(0.5).cgColor
       // Padding around the title, so the active pill has some air.
       button.constraints.forEach { if $0.firstAttribute == .width { button.removeConstraint($0) } }
       button.widthAnchor.constraint(equalToConstant: title.size().width + 18).isActive = true
@@ -1954,7 +2082,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   }
 
   func windowDidResignKey(_ note: Notification) {
-    if options.snapshot == nil, !leaving { exit(1) }
+    if options.snapshot == nil, options.capture == nil, !leaving { exit(1) }
   }
 
   // MARK: Table
@@ -2077,7 +2205,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       let cell = NSView()
       let text = NSMutableAttributedString(
         string: prefix.isEmpty ? "" : prefix.uppercased() + "  ",
-        attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.dim, .kern: 0.6])
+        attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: headerColor, .kern: 0.6])
       let cut = path.range(of: "/", options: .backwards).map { path.index(after: $0.lowerBound) } ?? path.startIndex
       text.append(
         NSAttributedString(
@@ -2137,7 +2265,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         labelWithAttributedString: NSAttributedString(
           string: text.uppercased(),
           attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.dim, .kern: 0.6,
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: headerColor, .kern: 0.8,
           ]))
       title.translatesAutoresizingMaskIntoConstraints = false
       cell.addSubview(title)
@@ -2228,7 +2356,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             at: 0)
         }
         return line(
-          icon: symbol("rectangle.stack.fill", tint: options.accent),
+          icon: symbol("rectangle.stack.fill", tint: options.glass ? groupHue(tab.group) : options.accent),
           title: highlighted(tab.title, font: .systemFont(ofSize: 14, weight: .semibold), color: options.fg, lineBreak: .byTruncatingTail),
           detail: detail, indent: pad,
           disclosure: collapsible ? expanded.contains(tab.group) : nil)
@@ -2790,9 +2918,7 @@ extension Controller {
 
 extension Controller {
   func buildPreview() {
-    let divider = NSView()
-    divider.wantsLayer = true
-    divider.layer?.backgroundColor = options.sel.cgColor
+    let divider = FadeLine(vertical: true)
     previewTitle.font = .systemFont(ofSize: 14, weight: .semibold)
     previewTitle.textColor = options.fg
     previewTitle.lineBreakMode = .byTruncatingMiddle
@@ -2967,7 +3093,10 @@ DispatchQueue.global(qos: .userInteractive).async {
     loadIcons {
       controller.iconsLoaded()
       trace("favicons displayed")
-      if let path = options.snapshot {
+      if let path = options.capture {
+        controller.press(ProcessInfo.processInfo.environment["ISLAND_PICKER_KEYS"] ?? "")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { controller.capture(to: path) }
+      } else if let path = options.snapshot {
         let keys = ProcessInfo.processInfo.environment["ISLAND_PICKER_KEYS"] ?? ""
         if keys.isEmpty {
           controller.snapshot(to: path)

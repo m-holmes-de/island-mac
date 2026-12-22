@@ -15,6 +15,8 @@
 # to another), ⌘S saves a section, ⌘N renames, ⌘⌫ closes or removes. "Recent" (the
 # four tabs used last) tops every view: ⌘Q ⌘W ⌘E ⌘R jump to them. Esc switches to
 # vim-style keys (j k h l, x cut, y copy, p paste, dd delete …), / back to typing.
+# The popup is frosted glass tinted with the theme, lit by glows in the theme's
+# colours (ISLAND_PORTAL_STYLE=solid for the flat theme colour).
 # Without the picker binary it falls back to the text-only `choose`
 # (brew "choose-gui"), tabs only. The first run asks once to let AeroSpace
 # control Chrome.
@@ -606,6 +608,14 @@ if [[ -x $PICKER ]]; then
   [[ -n ${THEME_FG_DIM:-} ]] && colors+=(--dim "$THEME_FG_DIM")
   [[ -n ${THEME_BG_HIGHLIGHT:-} ]] && colors+=(--sel "$THEME_BG_HIGHLIGHT")
   [[ -n ${THEME_ACCENT:-} ]] && colors+=(--accent "$THEME_ACCENT")
+  # The theme's other colours light the glass and colour the saved groups.
+  palette=""
+  for c in "${THEME_IRIS:-}" "${THEME_FOAM:-}" "${THEME_GOLD:-}" "${THEME_LOVE:-}" "${THEME_ROSE:-}"; do
+    [[ -n $c ]] && palette="$palette${palette:+,}$c"
+  done
+  [[ -n $palette ]] && colors+=(--palette "$palette")
+  # ISLAND_PORTAL_STYLE=solid: the flat theme colour instead of frosted glass.
+  colors+=(--style "${ISLAND_PORTAL_STYLE:-glass}")
   view=$(cat "$VIEW_FILE" 2>/dev/null || echo 0)
   mkdir -p "$STATE_DIR"
   # One pipeline, so the popup opens at once and the rows stream in when Chrome

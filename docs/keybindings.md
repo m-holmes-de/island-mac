@@ -155,6 +155,12 @@ edited by hand, synced or written by other tools. Deleted groups go to
 `tab-categories.conf`: one `Category = pattern, pattern` line each, first match
 wins (see the comments in the file).
 
+**Look.** The popup is frosted glass — whatever is behind it, blurred — tinted with
+the active theme and lit by soft glows in the theme's colours; the selection is an
+accent-to-iris gradient and each saved group gets a colour of its own. It follows
+`island` theme switches. For the flat theme colour instead, set
+`ISLAND_PORTAL_STYLE=solid` in the environment AeroSpace starts it with.
+
 **How it works.** Bound in `config/aerospace/aerospace.toml` to `island-portal`
 (`island-chrome-tabs` is its old name and still works). The popup is
 `island-picker`, compiled from `native/island-picker.swift` by `island-picker-build`
