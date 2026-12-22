@@ -42,25 +42,98 @@
 > The Hyper key is the full ⌘⌃⌥ chord, so plain `Option+key` (e.g. `Option+L` = `@`
 > on a German layout) is unaffected. Keybindings are QWERTZ-aware (Z/Y swapped).
 
-## Chrome tab picker
+## Portal (⌘Space)
 
-**Option + Space** opens a native popup listing every open Chrome tab with its
-favicon, grouped by Chrome window (each group is labelled with the window's
-AeroSpace workspace). Colours follow the active island theme.
+**⌘ + Space** opens the portal: one search over your apps, every open Chrome tab
+and your saved tab groups. Spotlight moves to **Option + Space**. Colours follow the
+active island theme.
 
-| Keys | Action |
+**Typing** finds apps first (by name, word start or initials: `chr` → Chrome,
+`vsc` → Visual Studio Code), then open tabs, then saved groups and the tabs in
+them. Enter opens the app, or switches to it when it is already running.
+
+With an empty search, every view starts with **Recent**: the four tabs you used
+last, reachable from anywhere in the portal with **⌘Q ⌘W ⌘E ⌘R**. "Last used" is
+pieced together from Chrome's history, the tabs you jumped to through the portal
+and the tab showing in each Chrome window (front window first); when you open the
+portal from Chrome, the tab you are on is left out.
+
+Below that, the portal shows one of three views (switch with the keys
+below or by clicking them in the footer; the last one is remembered):
+
+| View | Shows |
 |---|---|
-| type | Filter by title or URL (space-separated words must all match) |
-| ↑ / ↓, Tab / Shift+Tab, Ctrl+N / Ctrl+P | Move the selection |
-| Enter, or click a row | Jump to the tab (switches workspace if needed) |
-| Esc, or click elsewhere | Cancel |
+| **⌘1 Categories** | Open tabs sorted by site (Area9 Studio, Mail & Calendar, Docs & Drive, Code, Local dev, AI…), from `~/.config/island-mac/tab-categories.conf`. Tabs no rule matches are grouped by domain, or under "Other" |
+| **⌘2 Workspaces** | Open tabs grouped by Chrome window, labelled with the window's AeroSpace workspace |
+| **⌘3 Saved groups** | Your saved groups, collapsed to one row each with how many of their tabs are open ("● 7 open"). → shows a group's tabs, ← hides them again (or click the arrow); while you search, matching groups open by themselves. Tabs that are open right now are marked "● open" |
 
-Bound in `config/aerospace/aerospace.toml` to `island-chrome-tabs`. The popup is
+| Keys | On | Action |
+|---|---|---|
+| Enter, or click | an app | Open it, or switch to it |
+| | a tab | Jump to it (switches workspace if needed) |
+| | a saved group | Reopen all of its tabs in a new window |
+| | a tab in a group | Jump to it when it is open, else open it |
+| ⌘G | a tab | **Add it to a group:** the likeliest group is pre-selected; pick another, or type a name to create a new one. The portal stays open, so you can file several tabs in a row |
+| | a tab in a group | Move it to another group |
+| ⌘S | a tab | Save its whole section (as currently filtered) as a group: type a name, then Enter to save or ⌘Enter to save and close those tabs. An existing group's name adds to that group |
+| ⌘N | a group, or a tab in one | Rename it |
+| ⌘O | a group, or a tab in one | Reopen the whole group |
+| ⌘Q ⌘W ⌘E ⌘R | | Jump to recent tab 1 / 2 / 3 / 4 |
+| ⌘⌫ | a tab / a group / a tab in one | Close the tab / delete the group / remove the tab from it (with an empty search field; the portal stays open) |
+| → / ← | a group, or a tab in one (⌘3) | Show / hide the group's tabs |
+| ↑ ↓, Tab | | Move the selection; ⌘↓ / ⌘↑ jump to the next / previous section |
+| Esc | | Back out of naming or choosing; else switch to navigation mode (below) |
+
+**Navigation mode.** The portal opens ready to type. **Esc** switches to vim-style
+keys, keeping the search and its results; **/** (or **i**) goes back to typing, and
+**Esc** again (or **q**) closes the portal. Clicking into the search field also
+goes back to typing.
+
+| Key | Action |
+|---|---|
+| j / k | Down / up |
+| J / K | Next / previous section |
+| g / G | First / last row |
+| h / l | Hide / show a group's tabs (⌘3); in the tab views, previous / next section |
+| Space | Hide or show the selected group's tabs |
+| Enter, o | Open (as Enter above) |
+| O | Reopen the whole group |
+| x | Cut the tab (again: uncut) and step to the next row, so `x x x` collects a run |
+| y | Copy the tab (and its address to the clipboard) |
+| p / P | Paste what was cut or copied: below / above the selected saved tab, at the end / top of the selected group. On an open tab, pick the group (or type a new name) |
+| dd (or ⌫) | Close the tab / remove it from its group / delete the group |
+| r | Rename a group or a tab in one |
+| a (or m) | Add a tab to a group / move a tab to another group |
+| s | Save the section as a group |
+| 1 2 3 | Categories / Workspaces / Saved groups |
+| Esc | Drop what was cut or copied; with nothing cut, close the portal |
+
+**Cut and paste.** Cutting marks a tab (✂ cut) and nothing happens until you paste:
+then a cut open tab is saved into the group and closed, a cut saved tab leaves its
+old group (within one group, that reorders it), and a copied one (y) stays where it
+was. Cut tabs can be collected across views and searches before pasting. Pages
+already in the group are not added twice. Add, rename and the paste chooser return
+to navigation mode when they started there.
+
+**Files.** Each group is a plain text file in `~/.config/island-mac/tab-groups/`
+(`# name:` and `# saved:` lines, then `<title> TAB <url>` per tab), so groups can be
+edited by hand, synced or written by other tools. Deleted groups go to
+`~/.local/state/island-mac/tab-groups-trash/`. To change the categories, edit
+`tab-categories.conf`: one `Category = pattern, pattern` line each, first match
+wins (see the comments in the file).
+
+**How it works.** Bound in `config/aerospace/aerospace.toml` to `island-portal`
+(`island-chrome-tabs` is its old name and still works). The popup is
 `island-picker`, compiled from `native/island-picker.swift` by `island-picker-build`
 (needs the Xcode Command Line Tools); without it the script falls back to the
-text-only `choose` (`brew "choose-gui"`). Favicons are read from Chrome's local
-database — nothing is fetched. On first use macOS asks once whether AeroSpace may
-control Google Chrome — allow it.
+text-only `choose` (`brew "choose-gui"`), tabs only. Apps are listed by the picker
+itself, so they show at once, even when Chrome is not running. Tabs are read and
+switched through Chrome's AppleScript interface, which has no access to Chrome's
+own tab groups, so the portal's groups are separate from Chrome's. Favicons are
+read from Chrome's local database — nothing is fetched. On first use macOS asks
+once whether AeroSpace may control Google Chrome — allow it. The Spotlight move is
+the "Show Spotlight search" shortcut in System Settings → Keyboard → Keyboard
+Shortcuts → Spotlight; set it back there to undo.
 
 ## Function keys
 

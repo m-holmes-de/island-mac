@@ -1,9 +1,9 @@
 #!/bin/bash
-# island:summary=Compile the native tab picker (favicons, grouped rows) if missing or outdated.
+# island:summary=Compile the native portal popup (island-picker) if missing or outdated.
 #
 # Builds native/island-picker.swift into ~/.local/state/island-mac/bin/island-picker
 # (outside the install dir, which install.sh re-syncs with `rsync --delete`).
-# Never fatal: without a Swift compiler island-chrome-tabs falls back to `choose`.
+# Never fatal: without a Swift compiler island-portal falls back to `choose`.
 
 set -eEo pipefail
 
@@ -31,5 +31,5 @@ if swiftc -O -swift-version 5 "$SRC" -o "$tmp"; then
   echo "  island-picker built: $OUT"
 else
   rm -f "$tmp"
-  echo "  island-picker build failed — island-chrome-tabs keeps using choose"
+  echo "  island-picker build failed — island-portal keeps using choose"
 fi

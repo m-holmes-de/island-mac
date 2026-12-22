@@ -33,10 +33,14 @@ the same migration-based, idempotent install architecture. User-facing docs:
 - `island-migrate` - Run pending migrations only
 - `island-pkg-add <formula>` / `island-pkg-add --cask <app>` - Add a package idempotently
 - `island-config-refresh <name>` - Reset a deployed config to the island-mac default
-- `island-chrome-tabs` - Picker over all open Chrome tabs (favicons, grouped by
-  window/workspace); bound to Option+Space (`alt-space`) in the AeroSpace config
+- `island-portal` - The portal on ⌘Space (`cmd-space` in AeroSpace; Spotlight is moved
+  to Option+Space): apps (listed by the picker itself), all open Chrome tabs by category
+  (`~/.config/island-mac/tab-categories.conf`) or AeroSpace workspace, and saved tab
+  groups (`~/.config/island-mac/tab-groups/*.tabs`). The picker's live actions call back
+  into it as `island-portal --do <verb> ...` and reload with `island-portal --rows`.
+  `island-chrome-tabs` is its old name, kept as an alias
 - `island-picker-build` - Compiles `native/island-picker.swift` (the picker popup)
-  into `~/.local/state/island-mac/bin/`; `island-chrome-tabs` falls back to `choose`
+  into `~/.local/state/island-mac/bin/`; `island-portal` falls back to `choose`
   without it. Rebuild after editing the Swift source.
 - `island-keymap [apply|install|uninstall|status]` - F9 as a plain F9 (no fn) via
   `hidutil`; merges into the per-keyboard remap table Hyperkey also uses (never

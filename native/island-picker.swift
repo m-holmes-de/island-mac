@@ -1,21 +1,55 @@
-// island-picker — native popup picker with favicons and grouped rows.
+// island-picker — the native popup behind island-portal (⌘Space): apps, Chrome
+// tabs and saved tab groups in one search.
 //
-// Used by bin/island-chrome-tabs; built by bin/island-picker-build into
+// Used by bin/island-portal; built by bin/island-picker-build into
 // ~/.local/state/island-mac/bin/island-picker.
 //
-// stdin : one row per line, TAB-separated:  <group id> <group label> <title> <url>
-//         Consecutive rows with the same group id are shown under one header.
-// stdout: the 0-based input index of the chosen row. Exit 1 when cancelled.
+// Apps are found by the picker itself (/Applications, /System/Applications,
+// ~/Applications and their Utilities): they match as soon as something is typed,
+// ranked first, and Enter opens the app (or brings it forward when it runs).
+//
+// stdin : one row per line, 13 TAB-separated fields:
+//           <ref1> <ref2> <kind> <title> <url> <detail> <search extra>
+//           <category key> <category label> <workspace key> <workspace label> <group> <flags>
+//         kind "tab"   an open tab        ref1/ref2 = Chrome window id / tab id
+//              "group" a saved group      ref2 = its file; title = its name
+//              "link"  a tab in a group   ref1 = its line in the file, ref2 = the file
+//         group: the group id of a group and of its links. flags: "open" when a
+//         link is open in Chrome. The views: tabs by category and by workspace
+//         (stable-sorted by that view's key, one header per key) and the saved
+//         groups with their tabs (in input order). Groups and links also show in
+//         the tab views while a search is typed.
+// stdout: then exit 0 —
+//           open <window id> <tab id>       Enter on a tab
+//           open-group <file>               Enter or ⌘O on a group
+//           open-link <url>                 Enter on a tab in a group
+//           save|stash <name>               ⌘S, named; followed by one line per tab:
+//             <window id> <tab id> <title> <url>
+//         Exit 1 when cancelled.
+//
+// Live actions (the popup stays open) run `/bin/bash <--action script> --do
+// <verb> <args…>` — its stdout is shown as a short confirmation — and then
+// `<script> --rows` for the fresh rows:
+//   close <window id> <tab id>                        ⌘⌫ (or dd) on a tab
+//   add <title> <url> <group file|-> <new name> [<from file> <from line>]
+//                                                     ⌘G on a tab (or a link: a move)
+//   rename <file> <line|-> <url> <name>               ⌘N (or r) on a group (line -) or a link
+//   delete-group <file>  /  remove-link <file> <line> <url>    ⌘⌫ (or dd)
+//   paste <group file|-> <new name> <end|top|after|before> <line|-> <url|->
+//         then per tab: <cut|copy> <tab|link> <title> <url> <a> <b>
+//                                                     p / P after x (cut) or y (copy)
 //
 // The window opens immediately; rows are read from stdin in the background and
 // favicons are filled in after that, so a slow producer never delays the popup.
-//
 // Favicons come from Chrome's local "Favicons" SQLite databases (opened
 // read-only/immutable, so a running Chrome is not disturbed) — no network.
 //
 // Options: --bg --fg --dim --sel --accent <hex>   theme colours (default: system look)
 //          --prompt <text>                        placeholder of the search field
 //          --query <text>                         initial filter
+//          --view <0|1|2>                         initial view (categories, workspaces, saved)
+//          --view-state <file>                    remember the view here when it changes
+//          --action <script>                      runs the live actions (see above)
 //          --snapshot <file.png>                  render to a PNG and exit (for development)
 
 import AppKit
@@ -49,6 +83,9 @@ struct Options {
   var accent = NSColor.controlAccentColor
   var prompt = "Search tabs"
   var query = ""
+  var view = 0
+  var viewState: String?
+  var action: String?
   var snapshot: String?
 }
 
@@ -66,6 +103,9 @@ do {
     case "--accent": options.accent = color(hex: value) ?? options.accent
     case "--prompt": options.prompt = value
     case "--query": options.query = value
+    case "--view": options.view = min(max(Int(value) ?? 0, 0), 2)
+    case "--view-state": options.viewState = value
+    case "--action": options.action = value
     case "--snapshot": options.snapshot = value
     default: break
     }
@@ -151,15 +191,36 @@ final class FaviconStore {
 
 // MARK: - Rows
 
+enum Kind { case tab, group, link }
+
 struct Row {
-  let index: Int
-  let group: String
-  let label: String
+  let ref1: String
+  let ref2: String
+  let kind: Kind
   let title: String
   let url: String
   let shortURL: String
+  let detail: String  // shown on the right instead of the URL when not empty
+  let keys: [String]  // section key per tab view: [category, workspace]
+  let labels: [String]
+  let group: String  // group id (groups and links)
+  let isOpen: Bool  // a link whose page is open in Chrome
+  let lastUsed: Double  // a tab: when it was last used (epoch seconds), 0 when unknown
   let haystack: String
   var icon: NSImage?
+
+  /// Identifies the row across reloads (to keep the selection).
+  var identity: String {
+    switch kind {
+    case .tab: return "t|\(ref1)|\(ref2)"
+    case .group: return "g|\(group)"
+    case .link: return "l|\(group)|\(url)"
+    }
+  }
+}
+
+extension String {
+  var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
 func folded(_ s: String) -> String {
@@ -168,22 +229,172 @@ func folded(_ s: String) -> String {
 
 func parseRows(_ input: String) -> [Row] {
   var parsed: [Row] = []
-  for (index, line) in input.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-    let f = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
-    guard f.count == 4 else { continue }
-    var short = f[3]
+  for line in input.split(separator: "\n") {
+    let f = line.split(separator: "\t", maxSplits: 12, omittingEmptySubsequences: false).map(String.init)
+    guard f.count == 13 else { continue }
+    var short = f[4]
     if let scheme = short.range(of: "://") { short = String(short[scheme.upperBound...]) }
     if short.hasSuffix("/") { short.removeLast() }
+    let kind: Kind = f[2] == "group" ? .group : f[2] == "link" ? .link : .tab
     parsed.append(
       Row(
-        index: index, group: f[0], label: f[1], title: f[2].isEmpty ? short : f[2], url: f[3],
-        shortURL: short, haystack: folded(f[2] + " " + f[3]), icon: nil))
+        ref1: f[0], ref2: f[1], kind: kind, title: f[3].isEmpty ? short : f[3], url: f[4], shortURL: short,
+        detail: f[5], keys: [f[7], f[9]], labels: [f[8], f[10]], group: f[11], isOpen: f[12] == "open",
+        lastUsed: kind == .tab ? Double(f[12]) ?? 0 : 0,
+        haystack: folded(f[3] + " " + short + " " + f[6]), icon: nil))  // no "https://", "chrome://"
   }
   return parsed
 }
 
-/// Filled in by `load()` once stdin has been read. Main thread only.
+/// Main thread only.
 var rows: [Row] = []
+var iconCache: [String: NSImage] = [:]  // url -> favicon
+let faviconQueue = DispatchQueue(label: "favicons")
+var faviconStore: FaviconStore?  // faviconQueue only
+
+/// Looks up the favicons `rows` lack (in the background), then calls `done`.
+func loadIcons(_ done: @escaping () -> Void) {
+  let wanted = Array(Set(rows.filter { $0.kind != .group && iconCache[$0.url] == nil }.map(\.url)))
+  faviconQueue.async {
+    if faviconStore == nil {
+      faviconStore = FaviconStore()
+      trace("favicon databases opened")
+    }
+    var found: [String: NSImage] = [:]
+    for url in wanted { if let icon = faviconStore?.icon(for: url) { found[url] = icon } }
+    DispatchQueue.main.async {
+      iconCache.merge(found) { a, _ in a }
+      for n in rows.indices where rows[n].icon == nil { rows[n].icon = iconCache[rows[n].url] }
+      done()
+    }
+  }
+}
+
+/// Runs the action script with `args`; returns its stdout. Call off the main thread.
+func runScript(_ args: [String]) -> String {
+  guard let script = options.action else { return "" }
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: "/bin/bash")
+  process.arguments = [script] + args
+  let pipe = Pipe()
+  process.standardOutput = pipe
+  process.standardError = FileHandle.nullDevice
+  guard (try? process.run()) != nil else { return "" }
+  let data = pipe.fileHandleForReading.readDataToEndOfFile()
+  process.waitUntilExit()
+  return String(data: data, encoding: .utf8) ?? ""
+}
+
+/// Live actions one at a time, in order.
+let actionQueue = DispatchQueue(label: "actions")
+
+let stopWords: Set<String> = [
+  "google", "docs", "sheets", "slides", "drive", "mail", "inbox", "area9", "studio", "office", "group",
+  "calendar", "with", "from", "this", "that", "your", "page", "home",
+]
+
+func words(_ s: String) -> Set<String> {
+  Set(
+    folded(s).split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+      .filter { $0.count >= 4 && !stopWords.contains($0) })
+}
+
+func host(_ url: String) -> String {
+  var h = URLComponents(string: url)?.host ?? ""
+  if h.hasPrefix("www.") { h.removeFirst(4) }
+  return h
+}
+
+// MARK: - Apps
+
+struct App {
+  let name: String
+  let path: String
+  let folded: String
+  let initials: String  // "visual studio code" -> "vsc"
+}
+
+/// Installed apps, by display name (first one found wins on duplicates). Looks
+/// one folder deep too ("/Applications/Microsoft Office/…", "~/Applications/Chrome
+/// Apps/…"). Finder lives among system helpers, so it is added by name.
+func scanApps() -> [App] {
+  let home = NSHomeDirectory()
+  let dirs = [
+    "/Applications", "/System/Applications", home + "/Applications", "/System/Library/CoreServices/Applications",
+  ]
+  let extras = ["/System/Library/CoreServices/Finder.app"]
+  let fm = FileManager.default
+  var paths: [String] = []
+  for dir in dirs {
+    for entry in ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).sorted() where !entry.hasPrefix(".") {
+      let path = dir + "/" + entry
+      if entry.hasSuffix(".app") {
+        paths.append(path)
+      } else {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { continue }
+        for inner in ((try? fm.contentsOfDirectory(atPath: path)) ?? []).sorted() where inner.hasSuffix(".app") {
+          paths.append(path + "/" + inner)
+        }
+      }
+    }
+  }
+  paths += extras.filter { fm.fileExists(atPath: $0) }
+  var seen = Set<String>()
+  var out: [App] = []
+  for path in paths {
+    var name = fm.displayName(atPath: path)
+    if name.hasSuffix(".app") { name.removeLast(4) }
+    guard seen.insert(name.lowercased()).inserted else { continue }
+    let f = folded(name)
+    let initials = String(f.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).compactMap(\.first))
+    out.append(App(name: name, path: path, folded: f, initials: initials))
+  }
+  return out
+}
+
+var apps: [App] = []  // main thread
+var appIcons: [String: NSImage] = [:]
+
+/// The app's icon, drawn once into a plain bitmap (the system hands out
+/// lazily drawn icons, which can come out blank when drawn off-screen).
+func appIcon(_ path: String) -> NSImage {
+  if let icon = appIcons[path] { return icon }
+  let source = NSWorkspace.shared.icon(forFile: path)
+  let side = 64
+  let icon = NSImage(size: NSSize(width: 20, height: 20))
+  if let rep = NSBitmapImageRep(
+    bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+  {
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    source.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+    NSGraphicsContext.restoreGraphicsState()
+    rep.size = NSSize(width: 20, height: 20)
+    icon.addRepresentation(rep)
+  } else {
+    source.size = NSSize(width: 20, height: 20)
+    return source
+  }
+  appIcons[path] = icon
+  return icon
+}
+
+func runningApps() -> Set<String> {
+  Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.path })
+}
+
+/// How well `app` fits the query (lower is better), nil when it does not.
+func appScore(_ app: App, query: String, tokens: [String]) -> Int? {
+  if app.folded.hasPrefix(query) { return 0 }
+  let words = app.folded.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+  if words.contains(where: { $0.hasPrefix(query) }) { return 1 }
+  let squeezed = query.replacingOccurrences(of: " ", with: "")
+  if squeezed.count >= 2, app.initials.hasPrefix(squeezed) { return 2 }
+  if tokens.allSatisfy({ app.folded.contains($0) }) { return 3 }
+  return nil
+}
 
 // MARK: - Views
 
@@ -207,7 +418,36 @@ final class RowView: NSTableRowView {
 
 enum Item {
   case header(String)
-  case tab(Int)  // index into `rows`
+  case message(String)
+  case gap
+  case row(Int, indent: Bool)  // index into `rows`
+  case newGroup(String)
+  case app(Int)  // index into `apps`
+  case recent(Int, slot: Int)  // a tab in "Recent", reached with ⌘Q / ⌘W / ⌘E / ⌘R
+}
+
+let recentKeys = ["Q", "W", "E", "R"]
+
+let viewNames = ["Categories", "Workspaces", "Saved groups"]
+
+/// What the search field is for right now.
+enum Mode {
+  case browse
+  case naming([Int])  // ⌘S: these tabs (indexes into `rows`) become a group
+  case choosing(Int)  // ⌘G: pick the group for this tab or link
+  case renaming(Int)  // ⌘N: a new name for this group or link
+  case pasting  // p on an open tab: pick the group for what was cut / copied
+}
+
+/// A tab or link cut (x) or copied (y) in navigation mode, waiting for p.
+struct Clip {
+  let cut: Bool
+  let kind: Kind
+  let title: String
+  let url: String
+  let refA: String  // a tab: its window id; a link: its group file
+  let refB: String  // a tab: its tab id; a link: its line
+  let identity: String
 }
 
 final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate,
@@ -218,18 +458,43 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   let count = NSTextField(labelWithString: "")
   let table = NSTableView()
   let scroll = NSScrollView()
+  let viewButtons: [NSButton]
+  let hints = NSTextField(labelWithString: "")
+  let emptyState = NSStackView()
   var items: [Item] = []
   var tokens: [String] = []
+  var view = options.view
+  var mode = Mode.browse
+  var browseQuery = ""  // the search to return to when a mode ends
+  var countText = ""
+  var toastUntil = Date.distantPast
+  var running = runningApps()
+  /// Navigation mode (after esc): plain keys are commands (j k h l x …) instead of search text.
+  var normal = false
+  /// Saved groups shown with their tabs (⌘3, empty search). All start collapsed.
+  var expanded = Set(
+    (ProcessInfo.processInfo.environment["ISLAND_PICKER_EXPAND"] ?? "").split(separator: ",").map(String.init))
+  var leaving = false  // an app is being opened: losing focus is expected
+  /// x / y collect tabs and links here; p pastes them into a group.
+  var clip: [Clip] = []
+  var pendingD = false  // d was pressed once: a second d deletes
+  var resumeNormal = false  // a mode (add, rename, paste) started in navigation mode returns to it
+
+  var browsing: Bool {
+    if case .browse = mode { return true }
+    return false
+  }
 
   override init() {
     let screen = NSScreen.main ?? NSScreen.screens[0]
     let visible = screen.visibleFrame
-    let size = NSSize(width: min(820, visible.width - 80), height: min(540, visible.height - 80))
+    let size = NSSize(width: min(880, visible.width - 80), height: min(600, visible.height - 80))
     let origin = NSPoint(
       x: visible.midX - size.width / 2, y: visible.midY - size.height / 2 + visible.height * 0.06)
     window = KeyPanel(
       contentRect: NSRect(origin: origin, size: size), styleMask: [.borderless, .fullSizeContentView],
       backing: .buffered, defer: false)
+    viewButtons = viewNames.indices.map { _ in NSButton() }
     super.init()
 
     window.isOpaque = false
@@ -272,13 +537,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     field.focusRingType = .none
     field.font = .systemFont(ofSize: 20)
     field.textColor = options.fg
-    field.placeholderAttributedString = NSAttributedString(
-      string: options.prompt,
-      attributes: [.foregroundColor: options.dim, .font: NSFont.systemFont(ofSize: 20)])
     field.cell?.usesSingleLineMode = true
     field.cell?.isScrollable = true
     field.delegate = self
     field.stringValue = options.query
+    setPlaceholder(options.prompt)
 
     count.font = .systemFont(ofSize: 12)
     count.textColor = options.dim
@@ -288,6 +551,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     let rule = NSView()
     rule.wantsLayer = true
     rule.layer?.backgroundColor = options.sel.cgColor
+    let footRule = NSView()
+    footRule.wantsLayer = true
+    footRule.layer?.backgroundColor = options.sel.cgColor
 
     let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row"))
     column.resizingMask = .autoresizingMask
@@ -312,7 +578,26 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 6, right: 0)
     scroll.automaticallyAdjustsContentInsets = false
 
-    for view in [glass, field, count, rule, scroll] as [NSView] {
+    // Footer: the views on the left (⌘1-3 or click), the keys for the selection on the right.
+    let tabs = NSStackView()
+    tabs.orientation = .horizontal
+    tabs.spacing = 4
+    for (n, button) in viewButtons.enumerated() {
+      button.isBordered = false
+      button.wantsLayer = true
+      button.layer?.cornerRadius = 6
+      button.tag = n
+      button.target = self
+      button.action = #selector(viewClicked(_:))
+      button.setContentHuggingPriority(.required, for: .horizontal)
+      tabs.addArrangedSubview(button)
+    }
+    hints.lineBreakMode = .byTruncatingHead
+    hints.alignment = .right
+    hints.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+    buildEmptyState()
+    for view in [glass, field, count, rule, scroll, footRule, tabs, hints, emptyState] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
@@ -332,38 +617,438 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       scroll.topAnchor.constraint(equalTo: rule.bottomAnchor),
       scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-      scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+      scroll.bottomAnchor.constraint(equalTo: footRule.topAnchor),
+      footRule.heightAnchor.constraint(equalToConstant: 1),
+      footRule.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      footRule.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+      footRule.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -40),
+      tabs.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+      tabs.centerYAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
+      hints.leadingAnchor.constraint(greaterThanOrEqualTo: tabs.trailingAnchor, constant: 16),
+      hints.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+      hints.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
+      emptyState.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+      emptyState.centerYAnchor.constraint(equalTo: scroll.centerYAnchor, constant: -10),
+      emptyState.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -80),
     ])
+    styleViewButtons()
     filter()
   }
 
-  // MARK: Filtering and selection
-
-  func filter() {
-    tokens = folded(field.stringValue).split(separator: " ").map(String.init)
-    items = []
-    var shown = 0
-    var group: String?
-    for (i, row) in rows.enumerated() where tokens.allSatisfy({ row.haystack.contains($0) }) {
-      if row.group != group {
-        items.append(.header(row.label))
-        group = row.group
-      }
-      items.append(.tab(i))
-      shown += 1
-    }
-    count.stringValue =
-      rows.isEmpty ? "" : shown == rows.count ? "\(shown) tabs" : "\(shown) of \(rows.count)"
-    table.reloadData()
-    move(from: -1, by: 1)
+  func setPlaceholder(_ text: String) {
+    field.placeholderAttributedString = NSAttributedString(
+      string: text, attributes: [.foregroundColor: options.dim, .font: NSFont.systemFont(ofSize: 20)])
   }
+
+  // MARK: Empty state (Saved groups view, no groups yet)
+
+  /// A key drawn as a small keycap.
+  func keycap(_ key: String) -> NSView {
+    let label = NSTextField(labelWithString: key)
+    label.font = .systemFont(ofSize: 12, weight: .semibold)
+    label.textColor = options.fg
+    let cap = NSView()
+    cap.wantsLayer = true
+    cap.layer?.cornerRadius = 5
+    cap.layer?.borderWidth = 1
+    cap.layer?.borderColor = options.dim.withAlphaComponent(0.35).cgColor
+    cap.layer?.backgroundColor = options.dim.withAlphaComponent(0.10).cgColor
+    label.translatesAutoresizingMaskIntoConstraints = false
+    cap.addSubview(label)
+    NSLayoutConstraint.activate([
+      label.leadingAnchor.constraint(equalTo: cap.leadingAnchor, constant: 7),
+      label.trailingAnchor.constraint(equalTo: cap.trailingAnchor, constant: -7),
+      label.topAnchor.constraint(equalTo: cap.topAnchor, constant: 2),
+      label.bottomAnchor.constraint(equalTo: cap.bottomAnchor, constant: -2),
+    ])
+    return cap
+  }
+
+  func text(_ string: String, size: CGFloat = 13, color: NSColor? = nil, weight: NSFont.Weight = .regular)
+    -> NSTextField
+  {
+    let label = NSTextField(wrappingLabelWithString: string)
+    label.font = .systemFont(ofSize: size, weight: weight)
+    label.textColor = color ?? options.dim
+    label.isSelectable = false
+    return label
+  }
+
+  /// One numbered step: words and keys, e.g. ["Press", "⌘1", "to see your tabs"] (keys start with ⌘ or ↵).
+  func step(_ number: Int, _ parts: [String]) -> NSView {
+    let badge = NSTextField(labelWithString: "\(number)")
+    badge.font = .systemFont(ofSize: 11, weight: .bold)
+    badge.textColor = options.accent
+    badge.alignment = .center
+    let circle = NSView()
+    circle.wantsLayer = true
+    circle.layer?.cornerRadius = 10
+    circle.layer?.backgroundColor = options.accent.withAlphaComponent(0.16).cgColor
+    badge.translatesAutoresizingMaskIntoConstraints = false
+    circle.addSubview(badge)
+    NSLayoutConstraint.activate([
+      circle.widthAnchor.constraint(equalToConstant: 20), circle.heightAnchor.constraint(equalToConstant: 20),
+      badge.centerXAnchor.constraint(equalTo: circle.centerXAnchor),
+      badge.centerYAnchor.constraint(equalTo: circle.centerYAnchor),
+    ])
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 5
+    row.addArrangedSubview(circle)
+    row.setCustomSpacing(12, after: circle)
+    for part in parts {
+      if part.hasPrefix("⌘") || part.hasPrefix("↵") {
+        row.addArrangedSubview(keycap(part))
+      } else {
+        let label = NSTextField(labelWithString: part)
+        label.font = .systemFont(ofSize: 13)
+        label.textColor = options.fg
+        row.addArrangedSubview(label)
+      }
+    }
+    return row
+  }
+
+  func buildEmptyState() {
+    emptyState.orientation = .vertical
+    emptyState.alignment = .leading
+    emptyState.spacing = 10
+    emptyState.isHidden = true
+
+    let icon = NSImageView()
+    icon.image = NSImage(systemSymbolName: "rectangle.stack.badge.plus", accessibilityDescription: nil)
+    icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 30, weight: .regular)
+    icon.contentTintColor = options.accent
+
+    let title = text("No saved tab groups yet", size: 18, color: options.fg, weight: .semibold)
+    let body = text(
+      "A saved group is a named set of tabs you can put away and bring back in one go — "
+        + "everything for one client, project, meeting or audit. You can keep adding tabs to it "
+        + "as you come across them.")
+    body.preferredMaxLayoutWidth = 540
+
+    let how = text("TWO WAYS TO START", size: 11, weight: .semibold)
+    let steps = [
+      step(1, ["Add one tab: in", "⌘1", "select it and press", "⌘G", "— then pick a group or name a new one"]),
+      step(2, ["Save a whole section: select any tab in it and press", "⌘S"]),
+      step(3, ["Narrow it down first by typing, e.g. “geberit” — only the matching tabs are saved"]),
+    ]
+    let after = text(
+      "Groups then appear here with their tabs. ↵ on a group reopens all of its tabs; "
+        + "⌘N renames, ⌘⌫ removes, ⌘G moves a tab to another group.")
+    after.preferredMaxLayoutWidth = 540
+
+    for view in [icon, title, body] as [NSView] { emptyState.addArrangedSubview(view) }
+    emptyState.setCustomSpacing(16, after: body)
+    emptyState.addArrangedSubview(how)
+    for view in steps { emptyState.addArrangedSubview(view) }
+    emptyState.setCustomSpacing(16, after: steps.last!)
+    emptyState.addArrangedSubview(after)
+  }
+
+  // MARK: Views
+
+  func styleViewButtons() {
+    for (n, button) in viewButtons.enumerated() {
+      let active = n == view && browsing
+      let title = NSMutableAttributedString(
+        string: viewNames[n],
+        attributes: [
+          .font: NSFont.systemFont(ofSize: 12, weight: active ? .semibold : .regular),
+          .foregroundColor: active ? options.accent : options.dim,
+        ])
+      title.append(
+        NSAttributedString(
+          string: "  ⌘\(n + 1)",
+          attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: options.dim.withAlphaComponent(0.6)]))
+      button.attributedTitle = title
+      button.layer?.backgroundColor = active ? options.accent.withAlphaComponent(0.14).cgColor : nil
+      // Padding around the title, so the active pill has some air.
+      button.constraints.forEach { if $0.firstAttribute == .width { button.removeConstraint($0) } }
+      button.widthAnchor.constraint(equalToConstant: title.size().width + 18).isActive = true
+      button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+    }
+  }
+
+  func setView(_ n: Int) {
+    guard n != view, browsing else { return }
+    view = n
+    if let path = options.viewState { try? "\(n)\n".write(toFile: path, atomically: true, encoding: .utf8) }
+    styleViewButtons()
+    filter()
+    scrollToTop()
+  }
+
+  @objc func viewClicked(_ sender: NSButton) {
+    setView(sender.tag)
+    window.makeFirstResponder(field)
+  }
+
+  // MARK: Filtering
+
+  func matches(_ row: Row) -> Bool { tokens.allSatisfy { row.haystack.contains($0) } }
+
+  /// Indexes into `rows` of the groups, in input order, each with its links.
+  func groupsWithLinks() -> [(group: Int, links: [Int])] {
+    var out: [(group: Int, links: [Int])] = []
+    var at: [String: Int] = [:]
+    for (i, row) in rows.enumerated() {
+      if row.kind == .group {
+        at[row.group] = out.count
+        out.append((i, []))
+      } else if row.kind == .link, let n = at[row.group] {
+        out[n].links.append(i)
+      }
+    }
+    return out
+  }
+
+  /// Rebuilds the list. `keep`: the table row to stay near (after a row was removed).
+  func filter(keep: Int? = nil) {
+    items = []
+    emptyState.isHidden = true
+    switch mode {
+    case .naming(let tabs):
+      items.append(
+        .message("Type a name for this group above.   ↵ saves it.   ⌘↵ saves it and closes these tabs.   esc goes back."))
+      items.append(.header("These \(tabs.count) \(tabs.count == 1 ? "tab" : "tabs") will be saved"))
+      items += tabs.map { .row($0, indent: false) }
+      let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+      let existing = rows.contains { $0.kind == .group && folded($0.title) == folded(name) && !name.isEmpty }
+      setCount(existing ? "adds to “\(name)”" : "new group")
+      table.reloadData()
+      table.deselectAll(nil)
+
+    case .choosing, .pasting:
+      var source: Row?
+      if case .choosing(let i) = mode { source = rows[i] }
+      if let row = source {
+        items.append(
+          .message(
+            row.kind == .link
+              ? "Move “\(row.title)” to another group, or type a name for a new one."
+              : "Add “\(row.title)” to a group, or type a name for a new one."))
+      } else {
+        items.append(.message("\(clipSummary.capitalizedFirst): pick a group, or type a name for a new one."))
+      }
+      let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+      tokens = folded(name).split(separator: " ").map(String.init)
+      let groups = rows.indices.filter {
+        rows[$0].kind == .group && folded(rows[$0].title).contains(folded(name)) || rows[$0].kind == .group && name.isEmpty
+      }
+      if !name.isEmpty, !rows.contains(where: { $0.kind == .group && folded($0.title) == folded(name) }) {
+        items.append(.newGroup(name))
+      }
+      if !groups.isEmpty {
+        items.append(.header("Your groups"))
+        items += groups.map { .row($0, indent: false) }
+      } else if name.isEmpty {
+        items.append(.message("No groups yet — type a name to create the first one."))
+      }
+      setCount(source == nil ? "paste into…" : source?.kind == .link ? "move to…" : "add to…")
+      table.reloadData()
+      // Pre-select the likeliest group while nothing is typed.
+      let like = source.map { ($0.title, $0.url, $0.group) } ?? clip.first.map { ($0.title, $0.url, "") }
+      if name.isEmpty, let like, let guess = bestGroup(title: like.0, url: like.1, not: like.2),
+        let r = items.firstIndex(where: { if case .row(let i, _) = $0 { return rows[i].group == guess }; return false })
+      {
+        select(r)
+        table.scrollRowToVisible(r)
+      } else {
+        move(from: -1, by: 1)
+      }
+
+    case .renaming(let target):
+      let row = rows[target]
+      items.append(
+        .message("Type a new name for this \(row.kind == .group ? "group" : "tab") above.   ↵ renames it.   esc goes back."))
+      items.append(.row(target, indent: false))
+      setCount("rename")
+      table.reloadData()
+      table.deselectAll(nil)
+
+    case .browse:
+      tokens = folded(field.stringValue).split(separator: " ").map(String.init)
+      browseRecent()
+      browseApps()
+      if view == 2 { browseGroups() } else { browseTabs() }
+      table.reloadData()
+      if let keep, !items.isEmpty {
+        let r = min(keep, items.count - 1)
+        if selectable(r) { select(r) } else { move(from: r, by: 1) }
+        if table.selectedRow < 0 { move(from: items.count, by: -1) }
+      } else {
+        move(from: -1, by: 1)
+      }
+    }
+    updateHints()
+  }
+
+  /// The tabs used last (most recent first), for "Recent" and ⌘Q / ⌘W / ⌘E / ⌘R.
+  var recentTabs: [Int] {
+    Array(
+      rows.indices.filter { rows[$0].kind == .tab && rows[$0].lastUsed > 0 }
+        .sorted { rows[$0].lastUsed > rows[$1].lastUsed }.prefix(recentKeys.count))
+  }
+
+  /// With nothing typed, every view starts with the recently used tabs.
+  func browseRecent() {
+    let recent = recentTabs
+    guard tokens.isEmpty, !recent.isEmpty else { return }
+    items.append(.header("Recent"))
+    items += recent.enumerated().map { .recent($0.element, slot: $0.offset) }
+  }
+
+  /// ⌘Q / ⌘W / ⌘E / ⌘R: straight to a recent tab.
+  func openRecent(_ slot: Int) {
+    let recent = recentTabs
+    guard slot < recent.count else { NSSound.beep(); return }
+    finish("open\t\(rows[recent[slot]].ref1)\t\(rows[recent[slot]].ref2)")
+  }
+
+  /// While searching, the best-matching apps come first.
+  func browseApps() {
+    guard !tokens.isEmpty else { return }
+    let query = tokens.joined(separator: " ")
+    let hits = apps.indices.compactMap { i in appScore(apps[i], query: query, tokens: tokens).map { (i, $0) } }
+      .sorted { $0.1 != $1.1 ? $0.1 < $1.1 : apps[$0.0].name.count < apps[$1.0].name.count }
+      .prefix(6)
+    guard !hits.isEmpty else { return }
+    items.append(.header("Apps"))
+    items += hits.map { .app($0.0) }
+  }
+
+  func browseTabs() {
+    var tabs: [Int] = []
+    for (i, row) in rows.enumerated() where row.kind == .tab && matches(row) { tabs.append(i) }
+    // Stable sort by this view's section key (ties keep the producer's order).
+    let ordered = tabs.enumerated().sorted {
+      let a = rows[$0.element].keys[view]
+      let b = rows[$1.element].keys[view]
+      return a == b ? $0.offset < $1.offset : a < b
+    }.map(\.element)
+    var start = 0
+    while start < ordered.count {
+      let key = rows[ordered[start]].keys[view]
+      var end = start
+      while end < ordered.count, rows[ordered[end]].keys[view] == key { end += 1 }
+      let n = end - start
+      items.append(.header("\(rows[ordered[start]].labels[view])  ·  \(n) \(n == 1 ? "tab" : "tabs")"))
+      items += ordered[start..<end].map { .row($0, indent: false) }
+      start = end
+    }
+    // While searching, saved groups and their tabs match too.
+    if !tokens.isEmpty {
+      var found: [Item] = []
+      for (group, links) in groupsWithLinks() {
+        let hits = links.filter { matches(rows[$0]) }
+        if matches(rows[group]) || !hits.isEmpty {
+          found.append(.row(group, indent: false))
+          found += hits.map { .row($0, indent: true) }
+        }
+      }
+      if !found.isEmpty {
+        items.append(.header("In your saved groups"))
+        items += found
+      }
+    }
+    let total = rows.filter { $0.kind == .tab }.count
+    if total == 0, tokens.isEmpty {
+      items.append(.message("No Chrome tabs open. Type to find an app or a saved group."))
+    }
+    if !tokens.isEmpty, items.isEmpty {
+      items.append(.message("Nothing matches “\(field.stringValue)” — no app, open tab or saved group."))
+    }
+    setCount(total == 0 ? "" : tabs.count == total ? "\(total) tabs" : "\(tabs.count) of \(total) tabs")
+  }
+
+  func browseGroups() {
+    let all = groupsWithLinks()
+    var shownGroups = 0
+    var lastShowedTabs = false
+    if !items.isEmpty, !all.isEmpty { items.append(.header("Saved groups")) }  // below Recent or Apps
+    for (group, links) in all {
+      let show: [Int]
+      if tokens.isEmpty {
+        // Collapsed into one row each, unless opened with →.
+        show = expanded.contains(rows[group].group) ? links : []
+      } else {
+        // While searching, every group with a hit opens to show it.
+        show = matches(rows[group]) ? links : links.filter { matches(rows[$0]) }
+        guard matches(rows[group]) || !show.isEmpty else { continue }
+      }
+      if shownGroups > 0, lastShowedTabs || !show.isEmpty { items.append(.gap) }
+      items.append(.row(group, indent: false))
+      items += show.map { .row($0, indent: true) }
+      lastShowedTabs = !show.isEmpty
+      shownGroups += 1
+    }
+    if all.isEmpty {
+      emptyState.isHidden = false
+      setCount("")
+    } else {
+      if shownGroups == 0 { items.append(.message("No saved group or tab matches “\(field.stringValue)”.")) }
+      let links = all.reduce(0) { $0 + $1.links.count }
+      setCount(
+        "\(all.count) \(all.count == 1 ? "group" : "groups")  ·  \(links) \(links == 1 ? "tab" : "tabs")")
+    }
+  }
+
+  /// The group a tab most likely belongs to: shared words with the group's
+  /// name and tab titles, then the same site. Nil when nothing fits.
+  func bestGroup(title: String, url: String, not current: String) -> String? {
+    let mine = words(title)
+    let site = host(url)
+    var best: (group: String, score: Int)?
+    for (group, links) in groupsWithLinks() where rows[group].group != current {
+      var score = 6 * mine.intersection(words(rows[group].title)).count
+      for l in links {
+        score += 2 * mine.intersection(words(rows[l].title)).count
+        if !site.isEmpty, host(rows[l].url) == site, !site.hasSuffix("google.com") { score += 1 }
+      }
+      if score > (best?.score ?? 0) { best = (rows[group].group, score) }
+    }
+    return best?.group
+  }
+
+  // MARK: Count label and confirmations
+
+  func setCount(_ text: String) {
+    countText = text
+    if Date() >= toastUntil {
+      count.stringValue = text
+      count.textColor = options.dim
+    }
+  }
+
+  /// A short confirmation in place of the count, e.g. "Added to Geberit".
+  func toast(_ text: String) {
+    guard !text.isEmpty else { return }
+    toastUntil = Date().addingTimeInterval(2.5)
+    count.stringValue = "✓ " + text
+    count.textColor = options.accent
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+      if Date() >= self.toastUntil {
+        self.count.stringValue = self.countText
+        self.count.textColor = options.dim
+      }
+    }
+  }
+
+  // MARK: Selection
 
   /// Favicons arrive after the rows are on screen: patch the image views of the
   /// rows that already exist (rows built later pick the icon up themselves).
   func iconsLoaded() {
     table.enumerateAvailableRowViews { rowView, row in
-      guard row < self.items.count, case .tab(let i) = self.items[row], let image = rows[i].icon,
-        let cell = rowView.view(atColumn: 0) as? NSView,
+      guard row < self.items.count else { return }
+      let i: Int
+      switch self.items[row] {
+      case .row(let n, _), .recent(let n, _): i = n
+      default: return
+      }
+      guard rows[i].kind != .group, let image = rows[i].icon, let cell = rowView.view(atColumn: 0) as? NSView,
         let icon = cell.subviews.first as? NSImageView
       else { return }
       icon.image = image
@@ -376,13 +1061,27 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     scroll.reflectScrolledClipView(scroll.contentView)
   }
 
+  func selectable(_ r: Int) -> Bool {
+    switch (mode, items[r]) {
+    case (.browse, .row), (.browse, .app), (.browse, .recent): return true
+    case (.choosing, .newGroup), (.pasting, .newGroup): return true
+    case (.choosing, .row(let i, _)), (.pasting, .row(let i, _)): return rows[i].kind == .group
+    default: return false
+    }
+  }
+
+  func select(_ r: Int) {
+    table.selectRowIndexes([r], byExtendingSelection: false)
+    updateHints()
+  }
+
   func move(from start: Int, by step: Int) {
     var r = start + step
     while r >= 0, r < items.count {
-      if case .tab = items[r] {
-        table.selectRowIndexes([r], byExtendingSelection: false)
-        // Keep the group header in view when landing on a group's first tab.
-        if r == 1 {
+      if selectable(r) {
+        select(r)
+        // Keep the header above the first row in view.
+        if r <= 2 {
           scrollToTop()
         } else {
           table.scrollRowToVisible(step < 0 ? r - 1 : r)
@@ -393,16 +1092,256 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
   }
 
-  func accept() {
+  /// ⌘↓ / ⌘↑: the first row of the next / previous section (a header or a group).
+  func jumpSection(by step: Int) {
     let r = table.selectedRow
-    guard r >= 0, r < items.count, case .tab(let i) = items[r] else { return }
-    print(rows[i].index)
+    var starts: [Int] = []
+    for (n, item) in items.enumerated() {
+      switch item {
+      case .header: starts.append(n)
+      case .row(let i, _) where rows[i].kind == .group && view == 2: starts.append(n - 1)
+      default: break
+      }
+    }
+    guard !starts.isEmpty else { return }
+    let current = starts.last { $0 < max(r, 0) } ?? starts[0]
+    let target: Int
+    if step > 0 {
+      target = starts.first { $0 > current } ?? current
+    } else {
+      // From inside a section, ⌘↑ first goes to its own top.
+      target = r > current + 1 ? current : (starts.last { $0 < current } ?? current)
+    }
+    move(from: target, by: 1)
+  }
+
+  var selectedIndex: Int? {
+    let r = table.selectedRow
+    guard r >= 0, r < items.count else { return nil }
+    switch items[r] {
+    case .row(let i, _), .recent(let i, _): return i
+    default: return nil
+    }
+  }
+
+  var selectedRow: Row? { selectedIndex.map { rows[$0] } }
+
+  /// The open tabs in the selected tab's section, as currently filtered.
+  func selectedSection() -> (label: String, rows: [Int])? {
+    let r = table.selectedRow
+    guard r >= 0, r < items.count, case .row(let i, _) = items[r], rows[i].kind == .tab else { return nil }
+    var top = r
+    while top > 0 {
+      if case .header = items[top - 1] { break }
+      top -= 1
+    }
+    var section: [Int] = []
+    var n = top
+    while n < items.count, case .row(let j, _) = items[n] {
+      if rows[j].kind == .tab { section.append(j) }
+      n += 1
+    }
+    return (rows[i].labels[view], section)
+  }
+
+  // MARK: Modes
+
+  func enter(_ next: Mode, text: String, placeholder: String) {
+    if browsing { resumeNormal = normal }
+    if normal { setNormal(false) }
+    if browsing { browseQuery = field.stringValue }
+    mode = next
+    field.stringValue = text
+    setPlaceholder(placeholder)
+    styleViewButtons()
+    filter()
+    scrollToTop()
+    if case .choosing = next, text.isEmpty {} else { field.currentEditor()?.selectAll(nil) }
+  }
+
+  /// Back to browsing; `select`: the row to land on.
+  func leaveMode(select identity: String? = nil) {
+    guard !browsing else { return }
+    mode = .browse
+    field.stringValue = browseQuery
+    setPlaceholder(options.prompt)
+    styleViewButtons()
+    filter()
+    if let identity { selectRow(identity) }
+    field.currentEditor()?.moveToEndOfDocument(nil)
+    if resumeNormal {
+      resumeNormal = false
+      setNormal(true)
+    }
+  }
+
+  func selectRow(_ identity: String) {
+    guard
+      let r = items.firstIndex(where: { if case .row(let i, _) = $0 { return rows[i].identity == identity }; return false })
+    else { return }
+    select(r)
+    table.scrollRowToVisible(r)
+  }
+
+  // MARK: Actions
+
+  func finish(_ text: String) {
+    print(text)
     exit(0)
   }
 
+  func clean(_ s: String) -> String {
+    s.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ")
+  }
+
+  func accept() {
+    switch mode {
+    case .naming(let tabs): save(tabs, close: false)
+    case .renaming(let target): rename(target)
+    case .choosing(let source): addToGroup(source)
+    case .pasting: pasteChosen()
+    case .browse:
+      let r = table.selectedRow
+      if r >= 0, r < items.count, case .app(let i) = items[r] {
+        openApp(apps[i])
+        return
+      }
+      guard let row = selectedRow else {
+        if !emptyState.isHidden { setView(0) }
+        return
+      }
+      switch row.kind {
+      case .tab: finish("open\t\(row.ref1)\t\(row.ref2)")
+      case .group: finish("open-group\t\(row.ref2)")
+      case .link: finish("open-link\t\(row.url)")
+      }
+    }
+  }
+
+  /// Opens the app, or brings it forward when it runs (AeroSpace follows to its workspace).
+  func openApp(_ app: App) {
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.activates = true
+    leaving = true
+    window.orderOut(nil)
+    NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app.path), configuration: configuration) { _, _ in
+      exit(0)
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { exit(0) }
+  }
+
+  func save(_ tabs: [Int], close: Bool) {
+    let name = clean(field.stringValue.trimmingCharacters(in: .whitespaces))
+    guard !name.isEmpty else { NSSound.beep(); return }
+    var out = "\(close ? "stash" : "save")\t\(name)"
+    for i in tabs { out += "\n\(rows[i].ref1)\t\(rows[i].ref2)\t\(clean(rows[i].title))\t\(rows[i].url)" }
+    finish(out)
+  }
+
+  /// Runs a live action, then reloads the rows and selects `identity` (else stays near `near`).
+  func live(_ args: [String], select identity: String? = nil, near: Int? = nil) {
+    actionQueue.async {
+      let message = runScript(["--do"] + args).trimmingCharacters(in: .whitespacesAndNewlines)
+      let fresh = parseRows(runScript(["--rows"]))
+      DispatchQueue.main.async {
+        if !fresh.isEmpty || rows.isEmpty {
+          rows = fresh
+          for n in rows.indices { rows[n].icon = iconCache[rows[n].url] }
+        }
+        self.filter(keep: near)
+        if let identity { self.selectRow(identity) }
+        self.toast(message)
+        loadIcons { self.iconsLoaded() }
+      }
+    }
+  }
+
+  func startNaming() {
+    guard browsing, view != 2, let section = selectedSection(), !section.rows.isEmpty else {
+      NSSound.beep()
+      return
+    }
+    enter(.naming(section.rows), text: view == 0 ? section.label : "", placeholder: "Name this group, e.g. Geberit")
+  }
+
+  func startChoosing() {
+    guard browsing, let i = selectedIndex, rows[i].kind != .group else {
+      NSSound.beep()
+      return
+    }
+    enter(.choosing(i), text: "", placeholder: "Pick a group below, or type a new group name")
+  }
+
+  func startRenaming() {
+    guard browsing, let i = selectedIndex, rows[i].kind != .tab else {
+      NSSound.beep()
+      return
+    }
+    enter(.renaming(i), text: rows[i].title, placeholder: "New name")
+  }
+
+  func addToGroup(_ source: Int) {
+    let row = rows[source]
+    var target = "-"
+    var name = clean(field.stringValue.trimmingCharacters(in: .whitespaces))
+    let r = table.selectedRow
+    if r >= 0, r < items.count {
+      switch items[r] {
+      case .row(let g, _):
+        target = rows[g].ref2
+        name = rows[g].title
+      case .newGroup(let typed):
+        name = clean(typed)
+      default: break
+      }
+    }
+    guard target != "-" || !name.isEmpty else { NSSound.beep(); return }
+    var args = ["add", clean(row.title), row.url, target, name]
+    if row.kind == .link { args += [row.ref2, row.ref1] }
+    let back = row.kind == .tab ? row.identity : nil
+    leaveMode(select: back)
+    live(args, select: back)
+  }
+
+  func rename(_ target: Int) {
+    let row = rows[target]
+    let name = clean(field.stringValue.trimmingCharacters(in: .whitespaces))
+    guard !name.isEmpty else { NSSound.beep(); return }
+    leaveMode(select: row.identity)
+    if name == row.title { return }
+    live(
+      ["rename", row.ref2, row.kind == .group ? "-" : row.ref1, row.url, name],
+      select: row.kind == .link ? row.identity : nil, near: table.selectedRow)
+  }
+
+  /// ⌘W on a tab closes it; ⌘⌫ removes a link or deletes a group. The popup stays open.
+  func remove() {
+    let r = table.selectedRow
+    guard let i = selectedIndex else { return }
+    let row = rows[i]
+    switch row.kind {
+    case .tab:
+      // Gone from the list at once; Chrome catches up in the background.
+      rows.remove(at: i)
+      filter(keep: r)
+      live(["close", row.ref1, row.ref2], near: r)
+    case .group:
+      live(["delete-group", row.ref2], near: r)
+    case .link:
+      live(["remove-link", row.ref2, row.ref1, row.url], near: r)
+    }
+  }
+
   @objc func clicked() {
-    guard table.clickedRow >= 0, case .tab = items[table.clickedRow] else { return }
-    table.selectRowIndexes([table.clickedRow], byExtendingSelection: false)
+    let r = table.clickedRow
+    guard r >= 0, r < items.count, selectable(r) else { return }
+    if collapsible, case .row(let i, _) = items[r], rows[i].kind == .group, let event = NSApp.currentEvent,
+      table.convert(event.locationInWindow, from: nil).x < 48
+    {
+      toggle(rows[i].group, open: !expanded.contains(rows[i].group))
+      return
+    }
+    select(r)
     accept()
   }
 
@@ -414,18 +1353,373 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       move(from: table.selectedRow, by: 1)
     case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertBacktab(_:)):
       move(from: table.selectedRow, by: -1)
+    case #selector(NSResponder.moveRight(_:)):
+      return disclose(true)
+    case #selector(NSResponder.moveLeft(_:)):
+      return disclose(false)
     case #selector(NSResponder.insertNewline(_:)):
       accept()
     case #selector(NSResponder.cancelOperation(_:)):
-      exit(1)
+      if browsing { setNormal(true) } else { leaveMode(select: modeRowIdentity) }
     default:
       return false
     }
     return true
   }
 
+  // MARK: Navigation mode (vim-style keys)
+
+  /// esc switches from typing to navigating; / (or i) switches back. The search
+  /// text stays, so you can search, press esc, then work through the results.
+  func setNormal(_ on: Bool) {
+    normal = on
+    if on {
+      window.makeFirstResponder(table)
+      field.textColor = options.dim
+      setPlaceholder("j k move · h l fold · x cut · p paste · / search")
+      if table.selectedRow < 0 { move(from: -1, by: 1) }
+    } else {
+      field.textColor = options.fg
+      setPlaceholder(options.prompt)
+      window.makeFirstResponder(field)
+      field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
+    }
+    updateHints()
+  }
+
+  /// A key in navigation mode. Swallows every plain key, so nothing is typed by accident.
+  func normalKey(_ event: NSEvent) -> Bool {
+    guard normal, browsing else { return false }
+    if window.firstResponder is NSText {  // clicked into the search field: typing again
+      setNormal(false)
+      return false
+    }
+    guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+    let r = table.selectedRow
+    let deleting = pendingD
+    if pendingD {
+      pendingD = false
+      updateHints()
+    }
+    switch event.keyCode {
+    case 53:  // esc: drop the cut / copied tabs first, then close
+      if clip.isEmpty { exit(1) }
+      clip = []
+      refreshMarks()
+      toast("Cleared")
+      return true
+    case 51, 117: remove(); return true  // ⌫ ⌦
+    case 36, 76: accept(); return true
+    case 125, 48: move(from: r, by: 1); return true  // ↓ tab
+    case 126: move(from: r, by: -1); return true  // ↑
+    case 123: sideways(false); return true  // ←
+    case 124: sideways(true); return true  // →
+    default: break
+    }
+    switch event.characters ?? "" {
+    case "j": move(from: r, by: 1)
+    case "k": move(from: r, by: -1)
+    case "J": jumpSection(by: 1)
+    case "K": jumpSection(by: -1)
+    case "g": move(from: -1, by: 1)
+    case "G": move(from: items.count, by: -1)
+    case "h": sideways(false)
+    case "l": sideways(true)
+    case " ":
+      if collapsible, let row = selectedRow, row.kind != .tab { toggle(row.group, open: !expanded.contains(row.group)) }
+    case "o": accept()
+    case "O":
+      if let row = selectedRow, row.kind != .tab { finish("open-group\t\(row.ref2)") } else { NSSound.beep() }
+    case "x": clipSelected(cut: true)
+    case "y": clipSelected(cut: false)
+    case "p": paste(before: false)
+    case "P": paste(before: true)
+    case "d":
+      if deleting {
+        remove()
+      } else if selectedRow != nil {
+        pendingD = true
+        updateHints()
+      } else {
+        NSSound.beep()
+      }
+    case "D": remove()
+    case "r": startRenaming()
+    case "a", "m": startChoosing()
+    case "s": startNaming()
+    case "/", "i": setNormal(false)
+    case "q": exit(1)
+    case "1", "2", "3": setView(Int(event.characters!)! - 1)
+    default: break
+    }
+    return true
+  }
+
+  /// h / l: fold and unfold saved groups; in the tab views, the previous / next section.
+  func sideways(_ forward: Bool) {
+    if view == 2 {
+      if !disclose(forward) { NSSound.beep() }
+    } else {
+      jumpSection(by: forward ? 1 : -1)
+    }
+  }
+
+  // MARK: Cut, copy, paste (x y p)
+
+  /// "3 tabs", for messages.
+  var clipSummary: String { "\(clip.count) \(clip.count == 1 ? "tab" : "tabs")" }
+
+  /// x (cut) / y (copy): add the selected tab or link to what p will paste — or,
+  /// pressed again, take it off. Then on to the next row, so x x x collects a run.
+  /// y also puts the address on the clipboard.
+  func clipSelected(cut: Bool) {
+    let r = table.selectedRow
+    guard let row = selectedRow, row.kind != .group else {
+      toast("x and y take tabs, not groups")
+      NSSound.beep()
+      return
+    }
+    let entry = Clip(
+      cut: cut, kind: row.kind, title: row.title, url: row.url, refA: row.kind == .tab ? row.ref1 : row.ref2,
+      refB: row.kind == .tab ? row.ref2 : row.ref1, identity: row.identity)
+    if let n = clip.firstIndex(where: { $0.identity == row.identity }) {
+      if clip[n].cut == cut { clip.remove(at: n) } else { clip[n] = entry }
+    } else {
+      clip.append(entry)
+    }
+    if !cut {
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(row.url, forType: .string)
+    }
+    refreshMarks()
+    move(from: r, by: 1)
+    if clip.isEmpty {
+      toast("Nothing cut")
+    } else {
+      let cuts = clip.filter(\.cut).count
+      toast(cuts == clip.count ? "\(clipSummary) cut — p pastes" : cuts == 0 ? "\(clipSummary) copied — p pastes" : "\(clipSummary) — p pastes")
+    }
+  }
+
+  /// Redraws the rows (to show or clear the cut / copied marks), keeping the selection.
+  func refreshMarks() {
+    let r = table.selectedRow
+    table.reloadData()
+    if r >= 0, r < items.count { table.selectRowIndexes([r], byExtendingSelection: false) }
+    updateHints()
+  }
+
+  /// p / P: into the group at the cursor — below / above the selected tab of a
+  /// group, at the end / top of a selected group. On an open tab: pick a group.
+  func paste(before: Bool) {
+    guard !clip.isEmpty else {
+      toast("Nothing to paste — x cuts, y copies")
+      NSSound.beep()
+      return
+    }
+    guard let row = selectedRow, row.kind != .tab else {
+      enter(.pasting, text: "", placeholder: "Pick a group below, or type a new group name")
+      return
+    }
+    if row.kind == .group {
+      runPaste([row.ref2, "-", before ? "top" : "end", "-", "-"], group: row.group)
+    } else {
+      runPaste([row.ref2, "-", before ? "before" : "after", row.ref1, row.url], group: row.group)
+    }
+  }
+
+  /// ↵ in the group chooser that p opened.
+  func pasteChosen() {
+    var target = "-"
+    var name = clean(field.stringValue.trimmingCharacters(in: .whitespaces))
+    var group: String?
+    let r = table.selectedRow
+    if r >= 0, r < items.count {
+      switch items[r] {
+      case .row(let g, _):
+        target = rows[g].ref2
+        group = rows[g].group
+      case .newGroup(let typed): name = clean(typed)
+      default: break
+      }
+    }
+    guard target != "-" || !name.isEmpty else { NSSound.beep(); return }
+    leaveMode()
+    runPaste([target, target == "-" ? name : "-", "end", "-", "-"], group: group)
+  }
+
+  /// `place`: <group file|-> <new name> <where> <line|-> <url|-> (see paste_items in island-portal).
+  func runPaste(_ place: [String], group: String?) {
+    var args = ["paste"] + place
+    for c in clip {
+      args += [c.cut ? "cut" : "copy", c.kind == .tab ? "tab" : "link", clean(c.title), c.url, c.refA, c.refB]
+    }
+    let first = clip[0].url
+    let closing = Set(clip.filter { $0.cut && $0.kind == .tab }.map(\.identity))
+    clip = []
+    if let group { expanded.insert(group) }  // show where they landed
+    let r = table.selectedRow
+    if !closing.isEmpty {  // cut tabs leave the list at once; Chrome catches up
+      rows.removeAll { closing.contains($0.identity) }
+      filter(keep: r)
+    }
+    live(args, select: group.map { "l|\($0)|\(first)" }, near: table.selectedRow)
+  }
+
+  /// The mark on a cut or copied row ("✂ cut" / "copied"), and whether it is cut.
+  func clipMark(_ identity: String) -> (text: NSAttributedString, cut: Bool)? {
+    guard let c = clip.first(where: { $0.identity == identity }) else { return nil }
+    return (
+      NSAttributedString(
+        string: c.cut ? "✂ cut   " : "⧉ copied   ",
+        attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.accent]),
+      c.cut
+    )
+  }
+
+  /// Whether group rows can be opened and closed right now: saved groups, nothing typed.
+  var collapsible: Bool { browsing && view == 2 && field.stringValue.isEmpty }
+
+  /// → shows a group's tabs (or steps into them when shown), ← hides them —
+  /// from the group or any of its tabs. Returns false to leave the key to the
+  /// search field.
+  func disclose(_ open: Bool) -> Bool {
+    guard collapsible, let row = selectedRow, row.kind != .tab else { return false }
+    if row.kind == .group, open, expanded.contains(row.group) {
+      move(from: table.selectedRow, by: 1)
+      return true
+    }
+    if row.kind == .link, open { return true }
+    toggle(row.group, open: open)
+    return true
+  }
+
+  func toggle(_ group: String, open: Bool) {
+    if open { expanded.insert(group) } else { expanded.remove(group) }
+    filter()
+    if let header = rows.first(where: { $0.kind == .group && $0.group == group }) { selectRow(header.identity) }
+    updateHints()
+  }
+
+  /// The row a mode was started from, to land on again when it ends.
+  var modeRowIdentity: String? {
+    switch mode {
+    case .choosing(let i), .renaming(let i): return rows[i].identity
+    default: return nil
+    }
+  }
+
+  /// ⌘-shortcuts, seen before the search field and the Edit menu get them.
+  /// Returns false to let the key through.
+  func handleCommand(_ event: NSEvent) -> Bool {
+    let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+    guard flags.contains(.command), !flags.contains(.control), !flags.contains(.option) else { return false }
+    switch event.keyCode {
+    case 18, 19, 20:  // 1 2 3
+      setView(Int(event.keyCode) - 18)
+    case 12, 13, 14, 15:  // Q W E R: the recent tabs
+      guard browsing else { return false }
+      openRecent([12: 0, 13: 1, 14: 2, 15: 3][Int(event.keyCode)]!)
+    case 45:  // N: (re)name
+      startRenaming()
+    case 1:  // S
+      startNaming()
+    case 5:  // G
+      startChoosing()
+    case 31:  // O: a whole group, from the group or any of its tabs
+      guard browsing, let row = selectedRow, row.kind != .tab else { NSSound.beep(); return true }
+      finish("open-group\t\(row.ref2)")
+    case 51:  // ⌫: close / remove / delete — only takes over an empty search field (x does it any time)
+      guard browsing, normal || field.stringValue.isEmpty, selectedRow != nil else { return false }
+      remove()
+    case 36, 76:  // Return
+      if case .naming(let tabs) = mode { save(tabs, close: true) } else { accept() }
+    case 125:  // ↓
+      if browsing { jumpSection(by: 1) }
+    case 126:  // ↑
+      if browsing { jumpSection(by: -1) }
+    default:
+      return false
+    }
+    return true
+  }
+
+  func updateHints() {
+    var keys: [(String, String)]
+    switch mode {
+    case .naming: keys = [("↵", "save"), ("⌘↵", "save & close tabs"), ("esc", "back")]
+    case .renaming: keys = [("↵", "rename"), ("esc", "back")]
+    case .choosing:
+      let r = table.selectedRow
+      var isNew = false
+      if r >= 0, r < items.count, case .newGroup = items[r] { isNew = true }
+      keys = [("↵", isNew ? "create group & add" : "add to this group"), ("esc", "back")]
+    case .pasting:
+      let r = table.selectedRow
+      var isNew = false
+      if r >= 0, r < items.count, case .newGroup = items[r] { isNew = true }
+      keys = [("↵", isNew ? "create group & paste" : "paste into this group"), ("esc", "back")]
+    case .browse:
+      let r = table.selectedRow
+      if r >= 0, r < items.count, case .app(let i) = items[r] {
+        keys = [("↵", running.contains(apps[i].path) ? "switch to app" : "open app")]
+        keys.append(normal ? ("/", "search") : ("esc", "navigate"))
+      } else if let row = selectedRow, normal, pendingD {
+        keys = [("d", row.kind == .tab ? "again: close the tab" : row.kind == .group ? "again: delete the group" : "again: remove it")]
+      } else if let row = selectedRow, normal {
+        let marked = clip.contains { $0.identity == row.identity }
+        switch row.kind {
+        case .tab:
+          keys = [("↵", "open"), ("x", marked ? "uncut" : "cut"), ("y", "copy")]
+          keys.append(clip.isEmpty ? ("dd", "close") : ("p", "paste in a group"))
+        case .group:
+          keys = [("↵", "open all")]
+          if !clip.isEmpty { keys.append(("p", "paste \(clipSummary)")) }
+          if collapsible { keys.append(expanded.contains(row.group) ? ("h", "hide") : ("l", "show")) }
+          keys += [("r", "rename"), ("dd", "delete")]
+        case .link:
+          keys = [("↵", row.isOpen ? "go to tab" : "open")]
+          keys += clip.isEmpty ? [("x", "cut"), ("y", "copy")] : [("p", "paste \(clipSummary) below")]
+          keys += [("r", "rename"), ("dd", "remove")]
+        }
+        keys.append(clip.isEmpty ? ("/", "search") : ("esc", "clear"))
+      } else if let row = selectedRow {
+        switch row.kind {
+        case .tab:
+          keys = [("↵", "open"), ("⌘G", "add to group")]
+          if field.stringValue.isEmpty { keys.append(("⌘⌫", "close")) }
+        case .group:
+          keys = [("↵", "open all")]
+          if collapsible { keys.append(expanded.contains(row.group) ? ("←", "hide tabs") : ("→", "show tabs")) }
+          keys.append(("⌘N", "rename"))
+        case .link:
+          keys = [("↵", row.isOpen ? "go to tab" : "open"), ("⌘G", "move"), ("⌘N", "rename")]
+          if collapsible { keys.insert(("←", "hide"), at: 1) }
+        }
+        keys.append(("esc", "navigate"))
+      } else if !emptyState.isHidden {
+        keys = [("↵", "show my tabs"), ("esc", "close")]
+      } else {
+        keys = [("esc", "close")]
+      }
+    }
+    let out = NSMutableAttributedString()
+    for (n, (key, text)) in keys.enumerated() {
+      if n > 0 { out.append(NSAttributedString(string: "   ")) }
+      out.append(
+        NSAttributedString(
+          string: key, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: options.fg]))
+      out.append(
+        NSAttributedString(
+          string: " " + text, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: options.dim]))
+    }
+    hints.attributedStringValue = out
+  }
+
+  func tableViewSelectionDidChange(_ notification: Notification) { updateHints() }
+
   func windowDidResignKey(_ note: Notification) {
-    if options.snapshot == nil { exit(1) }
+    if options.snapshot == nil, !leaving { exit(1) }
   }
 
   // MARK: Table
@@ -433,27 +1727,35 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   func numberOfRows(in tableView: NSTableView) -> Int { items.count }
 
   func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-    if case .header = items[row] { return 30 }
-    return 34
+    switch items[row] {
+    case .header: return 30
+    case .message: return 40
+    case .gap: return 8
+    case .newGroup: return 36
+    case .app, .recent: return 34
+    case .row(let i, _): return rows[i].kind == .group ? 38 : 34
+    }
   }
 
-  func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-    if case .tab = items[row] { return true }
-    return false
-  }
+  func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { selectable(row) }
 
   func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { RowView() }
 
   /// `text` with every occurrence of a search token drawn in the accent colour.
   func highlighted(_ text: String, font: NSFont, color: NSColor, lineBreak: NSLineBreakMode)
-    -> NSAttributedString
+    -> NSMutableAttributedString
   {
     let style = NSMutableParagraphStyle()
     style.lineBreakMode = lineBreak
     let out = NSMutableAttributedString(
       string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
     let ns = text as NSString
-    for token in tokens {
+    var marked: [String] = []
+    switch mode {
+    case .browse, .choosing, .pasting: marked = tokens
+    default: break
+    }
+    for token in marked {
       var search = NSRange(location: 0, length: ns.length)
       while search.length > 0 {
         let hit = ns.range(of: token, options: [.caseInsensitive, .diacriticInsensitive], range: search)
@@ -465,62 +1767,209 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     return out
   }
 
-  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+  func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor) -> NSTextField {
+    NSTextField(
+      labelWithAttributedString: NSAttributedString(
+        string: text, attributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color]))
+  }
+
+  /// An icon, a title and a right-aligned detail, the shape of every selectable row.
+  /// One list row. `disclosure` adds a ▸ / ▾ before the icon (collapsed / expanded).
+  func line(
+    icon: NSImageView, title: NSAttributedString, detail: NSAttributedString, indent: CGFloat, disclosure: Bool? = nil
+  ) -> NSView {
     let cell = NSView()
+    var lead = 20 + indent
+    if let shown = disclosure {
+      let arrow = symbol(shown ? "chevron.down" : "chevron.right", tint: options.dim)
+      arrow.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(arrow)
+      NSLayoutConstraint.activate([
+        arrow.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: lead),
+        arrow.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        arrow.widthAnchor.constraint(equalToConstant: 11),
+        arrow.heightAnchor.constraint(equalToConstant: 11),
+      ])
+      lead += 20
+    }
+    let titleView = NSTextField(labelWithAttributedString: title)
+    let detailView = NSTextField(labelWithAttributedString: detail)
+    for view in [titleView, detailView] {
+      view.maximumNumberOfLines = 1
+      view.cell?.wraps = false
+      view.cell?.truncatesLastVisibleLine = true
+      view.lineBreakMode = .byTruncatingTail
+    }
+    titleView.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(490), for: .horizontal)
+    titleView.setContentHuggingPriority(NSLayoutConstraint.Priority(240), for: .horizontal)
+    detailView.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(500), for: .horizontal)
+    detailView.setContentHuggingPriority(NSLayoutConstraint.Priority(260), for: .horizontal)
+    for view in [icon, titleView, detailView] as [NSView] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(view)
+    }
+    NSLayoutConstraint.activate([
+      icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: lead),
+      icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      icon.widthAnchor.constraint(equalToConstant: 18),
+      icon.heightAnchor.constraint(equalToConstant: 18),
+      titleView.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
+      titleView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      detailView.leadingAnchor.constraint(greaterThanOrEqualTo: titleView.trailingAnchor, constant: 16),
+      detailView.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -20),
+      detailView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      detailView.widthAnchor.constraint(lessThanOrEqualTo: cell.widthAnchor, multiplier: 0.36),
+    ])
+    return cell
+  }
+
+  func symbol(_ name: String, tint: NSColor) -> NSImageView {
+    let icon = NSImageView()
+    icon.imageScaling = .scaleProportionallyUpOrDown
+    icon.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+    icon.contentTintColor = tint
+    return icon
+  }
+
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
     switch items[row] {
+    case .gap:
+      return NSView()
+
     case .header(let text):
-      let label = NSTextField(
+      let cell = NSView()
+      let title = NSTextField(
         labelWithAttributedString: NSAttributedString(
           string: text.uppercased(),
           attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.dim,
-            .kern: 0.6,
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.dim, .kern: 0.6,
           ]))
-      label.translatesAutoresizingMaskIntoConstraints = false
-      cell.addSubview(label)
+      title.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(title)
       NSLayoutConstraint.activate([
-        label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 20),
-        label.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -5),
+        title.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 20),
+        title.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -5),
       ])
+      return cell
 
-    case .tab(let i):
+    case .message(let text):
+      let cell = NSView()
+      let title = label(text, size: 13, color: options.dim)
+      title.lineBreakMode = .byTruncatingTail
+      title.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(title)
+      NSLayoutConstraint.activate([
+        title.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 20),
+        title.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -20),
+        title.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      ])
+      return cell
+
+    case .recent(let i, let slot):
       let tab = rows[i]
-      let icon = NSImageView()
-      icon.imageScaling = .scaleProportionallyUpOrDown
+      let icon: NSImageView
       if let image = tab.icon {
+        icon = NSImageView()
+        icon.imageScaling = .scaleProportionallyUpOrDown
         icon.image = image
       } else {
-        icon.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
-        icon.contentTintColor = options.dim
+        icon = symbol("globe", tint: options.dim)
       }
-      let title = NSTextField(
-        labelWithAttributedString: highlighted(
-          tab.title, font: .systemFont(ofSize: 14), color: options.fg, lineBreak: .byTruncatingTail))
-      let url = NSTextField(
-        labelWithAttributedString: highlighted(
-          tab.shortURL, font: .systemFont(ofSize: 12), color: options.dim, lineBreak: .byTruncatingTail))
-      title.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(490), for: .horizontal)
-      title.setContentHuggingPriority(NSLayoutConstraint.Priority(240), for: .horizontal)
-      url.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(500), for: .horizontal)
-      url.setContentHuggingPriority(NSLayoutConstraint.Priority(260), for: .horizontal)
-      for view in [icon, title, url] as [NSView] {
-        view.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(view)
+      let detail = NSMutableAttributedString(
+        string: tab.labels[1] + "   ", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: options.dim])
+      if let mark = clipMark(tab.identity) { detail.insert(mark.text, at: 0) }
+      detail.append(
+        NSAttributedString(
+          string: "⌘" + recentKeys[slot],
+          attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: options.accent]))
+      return line(
+        icon: icon,
+        title: highlighted(tab.title, font: .systemFont(ofSize: 14), color: options.fg, lineBreak: .byTruncatingTail),
+        detail: detail, indent: 0)
+
+    case .app(let i):
+      let app = apps[i]
+      let icon = NSImageView()
+      icon.imageScaling = .scaleProportionallyUpOrDown
+      icon.image = appIcon(app.path)
+      let detail =
+        running.contains(app.path)
+        ? NSAttributedString(
+          string: "● running",
+          attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.accent])
+        : NSAttributedString(
+          string: "Application", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: options.dim])
+      return line(
+        icon: icon,
+        title: highlighted(app.name, font: .systemFont(ofSize: 14), color: options.fg, lineBreak: .byTruncatingTail),
+        detail: detail, indent: 0)
+
+    case .newGroup(let name):
+      let title = NSMutableAttributedString(
+        string: "New group ", attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: options.dim])
+      title.append(
+        NSAttributedString(
+          string: "“\(name)”", attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: options.fg]))
+      return line(
+        icon: symbol("plus.circle.fill", tint: options.accent), title: title,
+        detail: NSAttributedString(
+          string: browsing ? "" : { if case .pasting = mode { return "create it and paste" }; return "create it and add the tab" }(),
+          attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: options.dim]),
+        indent: 0)
+
+    case .row(let i, let indent):
+      let tab = rows[i]
+      let pad: CGFloat = indent ? (collapsible ? 42 : 22) : 0
+      switch tab.kind {
+      case .group:
+        let detail = NSMutableAttributedString(
+          string: tab.detail, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: options.dim])
+        let open = rows.filter { $0.kind == .link && $0.group == tab.group && $0.isOpen }.count
+        if open > 0 {
+          detail.insert(
+            NSAttributedString(
+              string: "● \(open) open   ",
+              attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.accent]),
+            at: 0)
+        }
+        return line(
+          icon: symbol("rectangle.stack.fill", tint: options.accent),
+          title: highlighted(tab.title, font: .systemFont(ofSize: 14, weight: .semibold), color: options.fg, lineBreak: .byTruncatingTail),
+          detail: detail, indent: pad,
+          disclosure: collapsible ? expanded.contains(tab.group) : nil)
+      case .tab, .link:
+        let icon: NSImageView
+        if let image = tab.icon {
+          icon = NSImageView()
+          icon.imageScaling = .scaleProportionallyUpOrDown
+          icon.image = image
+        } else {
+          icon = symbol("globe", tint: options.dim)
+        }
+        let detail = highlighted(
+          tab.detail.isEmpty ? tab.shortURL : tab.detail, font: .systemFont(ofSize: 12), color: options.dim,
+          lineBreak: .byTruncatingTail)
+        if tab.isOpen {
+          detail.insert(
+            NSAttributedString(
+              string: "● open   ",
+              attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.accent]),
+            at: 0)
+          let style = NSMutableParagraphStyle()
+          style.lineBreakMode = .byTruncatingTail
+          detail.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: detail.length))
+        }
+        let mark = clipMark(tab.identity)
+        if let mark { detail.insert(mark.text, at: 0) }
+        if mark?.cut == true { icon.alphaValue = 0.4 }
+        return line(
+          icon: icon,
+          title: highlighted(
+            tab.title, font: .systemFont(ofSize: 14), color: mark?.cut == true ? options.dim : options.fg,
+            lineBreak: .byTruncatingTail),
+          detail: detail, indent: pad)
       }
-      NSLayoutConstraint.activate([
-        icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 20),
-        icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        icon.widthAnchor.constraint(equalToConstant: 18),
-        icon.heightAnchor.constraint(equalToConstant: 18),
-        title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
-        title.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        url.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 16),
-        url.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -20),
-        url.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        url.widthAnchor.constraint(lessThanOrEqualTo: cell.widthAnchor, multiplier: 0.36),
-      ])
     }
-    return cell
   }
 
   // MARK: Showing
@@ -531,6 +1980,34 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(field)
     NSApp.activate(ignoringOtherApps: true)
+  }
+
+  /// Development, with --snapshot: ISLAND_PICKER_KEYS="esc j x 3 p" presses those keys
+  /// first (letters, or esc ret bs space up down left right), as if typed in the popup.
+  func press(_ keys: String) {
+    let named: [String: (UInt16, String)] = [
+      "esc": (53, "\u{1b}"), "ret": (36, "\r"), "bs": (51, "\u{7f}"), "space": (49, " "),
+      "up": (126, ""), "down": (125, ""), "left": (123, ""), "right": (124, ""),
+    ]
+    for key in keys.split(separator: " ").map(String.init) {
+      let (code, chars) = named[key] ?? (0, key)
+      guard
+        let event = NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+          context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
+      else { continue }
+      if handleCommand(event) || normalKey(event) { continue }
+      // The search field is not focused in a snapshot: do what it would.
+      switch key {
+      case "esc": if browsing { setNormal(true) } else { leaveMode(select: modeRowIdentity) }
+      case "ret": accept()
+      case "down": move(from: table.selectedRow, by: 1)
+      case "up": move(from: table.selectedRow, by: -1)
+      default:
+        field.stringValue += chars
+        filter()
+      }
+    }
   }
 
   func snapshot(to path: String) {
@@ -564,8 +2041,13 @@ editItem.submenu = edit
 menu.addItem(editItem)
 app.mainMenu = menu
 
+apps = scanApps()
+trace("apps scanned: \(apps.count)")
 let controller = Controller()
 trace("window built")
+NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+  controller.handleCommand(event) || controller.normalKey(event) ? nil : event
+}
 if options.snapshot == nil { controller.show() }
 trace("window shown")
 
@@ -576,21 +2058,21 @@ DispatchQueue.global(qos: .userInteractive).async {
   let parsed = parseRows(input)
   trace("stdin read: \(parsed.count) rows")
   DispatchQueue.main.async {
-    if parsed.isEmpty { exit(1) }
     rows = parsed
     controller.filter()
     controller.scrollToTop()
     trace("rows displayed")
-    DispatchQueue.global(qos: .userInitiated).async {
-      let store = FaviconStore()
-      trace("favicon databases opened")
-      let icons = parsed.map { store.icon(for: $0.url) }
-      trace("favicons looked up")
-      DispatchQueue.main.async {
-        for (i, icon) in icons.enumerated() { rows[i].icon = icon }
-        controller.iconsLoaded()
-        trace("favicons displayed")
-        if let path = options.snapshot { controller.snapshot(to: path) }
+    loadIcons {
+      controller.iconsLoaded()
+      trace("favicons displayed")
+      if let path = options.snapshot {
+        let keys = ProcessInfo.processInfo.environment["ISLAND_PICKER_KEYS"] ?? ""
+        if keys.isEmpty {
+          controller.snapshot(to: path)
+        } else {
+          controller.press(keys)
+          DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { controller.snapshot(to: path) }
+        }
       }
     }
   }

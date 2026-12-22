@@ -119,9 +119,9 @@ cmd-ctrl-alt-shift-0 = 'move-node-to-workspace 10'
 cmd-ctrl-alt-tab = 'workspace-back-and-forth'
 cmd-ctrl-alt-shift-tab = 'move-workspace-to-monitor --wrap-around next'
 
-# --- Chrome tab picker (Option+Space) ---
-# Native popup listing every open Chrome tab; type to filter, Enter to jump.
-alt-space = 'exec-and-forget "$HOME/.local/share/island-mac/bin/island-chrome-tabs"'
+# --- Portal (⌘Space; Spotlight is on Option+Space) ---
+# Apps, every open Chrome tab by category or workspace, and saved tab groups.
+cmd-space = 'exec-and-forget "$HOME/.local/share/island-mac/bin/island-portal"'
 
 # --- Enter service mode (reload config, reset layout, etc.) ---
 cmd-ctrl-alt-semicolon = 'mode service'
