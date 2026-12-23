@@ -13,6 +13,7 @@ THEME_PINE="#7aa2f7"
 THEME_FOAM="#7dcfff"
 THEME_IRIS="#bb9af7"
 THEME_GREEN="#9ece6a"
+THEME_WALLPAPER="molten_veins.png"  # the default wallpaper (else the first in wallpapers/)
 
 # Semantic mappings
 THEME_BG="$THEME_BASE"

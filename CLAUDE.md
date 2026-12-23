@@ -114,7 +114,8 @@ terminal apps + wallpaper). Targets: **ghostty, tmux, neovim, starship, herdr, t
   otherwise drop it and break Option+L = @).
 - Themes available: `rose-pine-moon` (default), `one-dark-pro`, `tokyo-night`, and from
   Omarchy's palettes `catppuccin`, `gruvbox`, `everforest`, `kanagawa` (their wallpapers
-  come from Omarchy too). Optional per-theme vars: `THEME_GREEN` (portal "open" dots),
+  come from Omarchy too). Optional per-theme vars: `THEME_GREEN` (portal "open" dots), `THEME_WALLPAPER`
+  (the default wallpaper's file name in `wallpapers/`; else the first one),
   `THEME_NVIM_NAME` (lazy.nvim name, e.g. catppuccin), and an empty `THEME_TUIOS`
   imports the Ghostty theme into tuios.
 

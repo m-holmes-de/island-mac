@@ -237,10 +237,12 @@ fi
 # iTerm2: regenerate the island-mac dynamic profile (auto-reloaded by iTerm2).
 render_iterm2
 
-# Wallpaper: use the theme's first wallpaper if present
+# Wallpaper: the theme's THEME_WALLPAPER if it names one, else its first wallpaper
 THEME_WALLS="$THEME_DIR/wallpapers"
 if [[ -d "$THEME_WALLS" ]]; then
-  first_wall=$(find "$THEME_WALLS" -maxdepth 1 -type f \
+  first_wall=""
+  [[ -n "${THEME_WALLPAPER:-}" && -f "$THEME_WALLS/$THEME_WALLPAPER" ]] && first_wall="$THEME_WALLS/$THEME_WALLPAPER"
+  [[ -z "$first_wall" ]] && first_wall=$(find "$THEME_WALLS" -maxdepth 1 -type f \
     \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) \
     2>/dev/null | sort | head -1)
   if [[ -n "$first_wall" ]]; then
