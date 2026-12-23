@@ -35,6 +35,7 @@
 |-----|--------|
 | Hyper + H/J/K/L | Flip to the neighbouring window, keeping it maximized |
 | Hyper + M | Un-maximize and return to tiling |
+| ⌘Space | The portal, same as in tiling mode |
 
 > While maximized you stay in monocle mode; unbound keys pass through, so you can
 > keep typing in the window (Esc is **not** captured). Press Hyper + M to leave.

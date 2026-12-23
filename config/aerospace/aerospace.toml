@@ -144,7 +144,9 @@ cmd-ctrl-alt-shift-l = ['join-with right', 'mode main']
 # the newly focused one — so it looks like switching between full-screen windows.
 # Hyper+M un-maximizes and returns to tiling. Unbound keys pass through, so you
 # can keep typing in the maximized window (no plain Esc capture for vim users).
+# ⌘Space (the portal) works here too.
 [mode.monocle.binding]
+cmd-space = 'exec-and-forget "$HOME/.local/share/island-mac/bin/island-portal"'
 cmd-ctrl-alt-m = ['fullscreen off', 'mode main']
 cmd-ctrl-alt-h = ['focus left', 'fullscreen on']
 cmd-ctrl-alt-j = ['focus down', 'fullscreen on']
