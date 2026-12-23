@@ -52,19 +52,19 @@ and the tab showing in each Chrome window (front window first); when you open th
 portal from Chrome, the tab you are on is left out.
 
 Below that, the portal shows one of three views (switch with the keys
-below or by clicking them in the footer; the last one is remembered):
+below or by clicking their icons in the rail on the left; the last one is remembered):
 
 | View | Shows |
 |---|---|
 | **⌘1 Categories** | Open tabs sorted by site (Area9 Studio, Mail & Calendar, Docs & Drive, Code, Local dev, AI…), from `~/.config/island-mac/tab-categories.conf`. Tabs no rule matches are grouped by domain, or under "Other" |
 | **⌘2 Workspaces** | Open tabs grouped by Chrome window, labelled with the window's AeroSpace workspace |
-| **⌘3 Saved groups** | Your saved groups, collapsed to one row each with how many of their tabs are open ("● 7 open"). → shows a group's tabs, ← hides them again (or click the arrow); while you search, matching groups open by themselves. Tabs that are open right now are marked "● open" |
+| **⌘3 Saved groups** | Your saved groups, collapsed to one row each: a green "● 7" counts its open tabs, "󰓩 17" all of them (hover for the words and the date it was saved). → shows a group's tabs, ← hides them again (or click the group); while you search, matching groups open by themselves. Tabs that are open right now have a green ● |
 | **⌘4 Files** | A file browser after yazi, with a preview column — see "Files (⌘4)" below |
 | **⌘6 Themes** | The island themes, each drawn in its own colours. ↵ applies one everywhere (Ghostty, Neovim, tuios, iTerm2, the wallpaper) and reopens the portal in it |
 
 | Keys | On | Action |
 |---|---|---|
-| Enter, or click | an app | Open it, or switch to it |
+| Enter, or double-click | an app | Open it, or switch to it |
 | | a tab | Jump to it (switches workspace if needed) |
 | | a saved group | Reopen all of its tabs in a new window |
 | | a tab in a group | Jump to it when it is open, else open it |
@@ -150,11 +150,20 @@ edited by hand, synced or written by other tools. Deleted groups go to
 wins (see the comments in the file).
 
 **Look.** Omarchy-style: the active theme's background, a 2 pt accent border like
-Omarchy's active window, JetBrains Mono everywhere and the footer on the theme's panel
+Omarchy's active window, JetBrains Mono everywhere and the rail and footer on the theme's panel
 colour; each saved group gets a colour of its own. It follows every theme switch
 (`island`, `island-theme-set` or ⌘6). For frosted glass instead (tinted with the
 theme and lit by glows in its colours), set `ISLAND_PORTAL_STYLE=glass` in the
 environment AeroSpace starts it with.
+
+**Mouse.** Everything the keys do can be clicked. The rail on the left switches views
+(hover for the name and shortcut). A click selects a row, and on a saved group opens or
+closes it; a double-click opens. Hovering a row swaps its details for its actions: on a
+tab go to it, add it to a group and close it; on a group open all, rename and delete;
+on a saved tab open, move, rename and remove; on a file open, show in Finder, rename
+and trash. In Files the folder path above the list is clickable, with buttons for up,
+new, hidden files and Finder. The footer shows the mode (SEARCH, NORMAL, ADD, RENAME…)
+and the keys for the selection as key caps with an icon; hover one for what it does.
 
 **How it works.** Bound in `config/aerospace/aerospace.toml` to `island-portal`
 (`island-chrome-tabs` is its old name and still works). The popup is

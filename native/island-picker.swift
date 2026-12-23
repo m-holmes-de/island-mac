@@ -538,6 +538,31 @@ final class KeyPanel: NSPanel {
 }
 
 final class RowView: NSTableRowView {
+  /// The mouse is over the row: a faint highlight, and its action buttons replace its detail.
+  var hovered = false {
+    didSet {
+      guard hovered != oldValue else { return }
+      needsDisplay = true
+      guard let cell = subviews.first else { return }
+      for view in cell.subviews {
+        if view.identifier?.rawValue == "actions" { view.isHidden = !hovered }
+        if view.identifier?.rawValue == "detail" { view.alphaValue = hovered ? 0 : 1 }
+      }
+    }
+  }
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    trackingAreas.forEach(removeTrackingArea)
+    addTrackingArea(
+      NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+  }
+  override func mouseEntered(with event: NSEvent) { hovered = true }
+  override func mouseExited(with event: NSEvent) { hovered = false }
+  override func drawBackground(in dirtyRect: NSRect) {
+    guard hovered, !isSelected else { return }
+    options.fg.withAlphaComponent(0.06).setFill()
+    NSBezierPath(roundedRect: bounds.insetBy(dx: 8.5, dy: 1.5), xRadius: 8, yRadius: 8).fill()
+  }
   override func drawSelection(in dirtyRect: NSRect) {
     // Accent-tinted: a theme's own highlight colour is too close to its background.
     guard options.glass else {
@@ -698,6 +723,18 @@ let recentKeys = ["Q", "W", "E", "R"]
 let viewNames = ["Categories", "Workspaces", "Saved groups", "Files", "Claude usage", "Themes"]
 let filesView = 3
 let usageView = 4  // not built yet: its button stays hidden
+/// The rail's icons (SF Symbols), one per view.
+let viewSymbols = ["square.grid.2x2", "rectangle.3.group", "bookmark", "folder", "sparkles", "paintpalette"]
+/// Nerd Font icons (JetBrains Mono Nerd Font) for the meta on the right of a row.
+let tabGlyph = "\u{F04E9}"
+let workspaceGlyph = "\u{F0379}"
+
+/// A button a row shows on hover: what it does, its icon, its tooltip.
+struct RowAction {
+  let id: String
+  let symbol: String
+  let tip: String
+}
 let themesView = 5
 
 /// The island themes (⌘6), read once.
@@ -735,7 +772,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   let table = NSTableView()
   let scroll = NSScrollView()
   let viewButtons: [NSButton]
-  let hints = NSTextField(labelWithString: "")
+  let hints = NSStackView()  // the footer's keys, as key caps with an icon (their meaning on hover)
+  let modePill = NSTextField(labelWithString: "")
+  let modeBox = NSView()  // the pill behind modePill
+  let viewLabel = NSTextField(labelWithString: "")
+  let viewIcon = NSImageView()
   let emptyState = NSStackView()
   // Files: a preview of the selection on the right, like yazi's third column.
   let previewPane = NSView()
@@ -891,6 +932,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     table.delegate = self
     table.target = self
     table.action = #selector(clicked)
+    table.doubleAction = #selector(doubleClicked)
 
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
@@ -900,33 +942,57 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 6, right: 0)
     scroll.automaticallyAdjustsContentInsets = false
 
-    // Footer: the views on the left (⌘1-3 or click), the keys for the selection on the right.
-    let tabs = NSStackView()
-    tabs.orientation = .horizontal
-    tabs.spacing = 4
+    // The rail on the left: one icon per view (⌘1-6, or click), Themes at the bottom.
+    let rail = NSStackView()
+    rail.orientation = .vertical
+    rail.alignment = .centerX
+    rail.spacing = 6
+    rail.edgeInsets = NSEdgeInsets(top: 12, left: 0, bottom: 12, right: 0)
     for (n, button) in viewButtons.enumerated() {
       button.isBordered = false
       button.wantsLayer = true
-      button.layer?.cornerRadius = 6
+      button.layer?.cornerRadius = 10
       button.tag = n
       button.target = self
       button.action = #selector(viewClicked(_:))
-      button.setContentHuggingPriority(.required, for: .horizontal)
+      button.image = NSImage(systemSymbolName: viewSymbols[n], accessibilityDescription: viewNames[n])
+      button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+      button.imagePosition = .imageOnly
+      button.toolTip = "\(viewNames[n])   ⌘\(n + 1)"
+      button.setAccessibilityLabel(viewNames[n])
+      button.widthAnchor.constraint(equalToConstant: 40).isActive = true
+      button.heightAnchor.constraint(equalToConstant: 40).isActive = true
       button.isHidden = n == usageView || (n == themesView && themes.isEmpty)
-      tabs.addArrangedSubview(button)
+      rail.addView(button, in: n == themesView ? .bottom : .top)
     }
-    // Solid: the footer sits on the theme's panel colour, like a status line.
+    // Solid: the rail and the footer sit on the theme's panel colour, like a status line.
+    let panel = options.alt ?? options.sel.withAlphaComponent(0.4)
+    let railBg = NSView()
+    railBg.wantsLayer = true
+    railBg.layer?.backgroundColor = options.glass ? options.fg.withAlphaComponent(0.03).cgColor : panel.cgColor
+    let railRule = FadeLine(vertical: true)
     let footBg = NSView()
     footBg.wantsLayer = true
-    footBg.layer?.backgroundColor = (options.alt ?? options.sel.withAlphaComponent(0.4)).cgColor
+    footBg.layer?.backgroundColor = panel.cgColor
     footBg.isHidden = options.glass || options.bg == nil
-    hints.lineBreakMode = .byTruncatingHead
-    hints.alignment = .right
+    // Footer, left: the mode (like vim's status line) and the view; right: the keys.
+    modePill.font = mono(11, .bold)
+    modePill.alignment = .center
+    modeBox.wantsLayer = true
+    modeBox.layer?.cornerRadius = 5
+    viewLabel.font = mono(12)
+    viewLabel.textColor = options.dim
+    viewLabel.lineBreakMode = .byTruncatingHead
+    viewLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    viewIcon.contentTintColor = options.dim
+    viewIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+    hints.orientation = .horizontal
+    hints.spacing = 14
     hints.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
     buildEmptyState()
     buildPreview()
-    for view in [searchPill, glass, field, count, rule, scroll, footBg, footRule, tabs, hints, emptyState, previewPane] as [NSView] {
+    for view in [searchPill, glass, field, count, rule, railBg, railRule, rail, scroll, footBg, footRule, modeBox, modePill, viewIcon, viewLabel, hints, emptyState, previewPane] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
@@ -947,8 +1013,19 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       rule.heightAnchor.constraint(equalToConstant: 1),
       rule.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       rule.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+      railBg.topAnchor.constraint(equalTo: rule.bottomAnchor),
+      railBg.bottomAnchor.constraint(equalTo: footRule.topAnchor),
+      railBg.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      railBg.widthAnchor.constraint(equalToConstant: 60),
+      railRule.topAnchor.constraint(equalTo: railBg.topAnchor),
+      railRule.bottomAnchor.constraint(equalTo: railBg.bottomAnchor),
+      railRule.trailingAnchor.constraint(equalTo: railBg.trailingAnchor),
+      railRule.widthAnchor.constraint(equalToConstant: 1),
+      rail.topAnchor.constraint(equalTo: railBg.topAnchor),
+      rail.bottomAnchor.constraint(equalTo: railBg.bottomAnchor),
+      rail.centerXAnchor.constraint(equalTo: railBg.centerXAnchor),
       scroll.topAnchor.constraint(equalTo: rule.bottomAnchor),
-      scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      scroll.leadingAnchor.constraint(equalTo: railBg.trailingAnchor, constant: 4),
       previewPane.topAnchor.constraint(equalTo: rule.bottomAnchor),
       previewPane.bottomAnchor.constraint(equalTo: footRule.topAnchor),
       previewPane.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -962,11 +1039,19 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       footBg.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       footBg.trailingAnchor.constraint(equalTo: root.trailingAnchor),
       footBg.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-      tabs.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-      tabs.centerYAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
-      hints.leadingAnchor.constraint(greaterThanOrEqualTo: tabs.trailingAnchor, constant: 16),
-      hints.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-      hints.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
+      modeBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+      modeBox.centerYAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
+      modeBox.widthAnchor.constraint(equalToConstant: 72),
+      modeBox.heightAnchor.constraint(equalToConstant: 22),
+      modePill.centerXAnchor.constraint(equalTo: modeBox.centerXAnchor),
+      modePill.centerYAnchor.constraint(equalTo: modeBox.centerYAnchor),
+      viewIcon.leadingAnchor.constraint(equalTo: modeBox.trailingAnchor, constant: 12),
+      viewIcon.centerYAnchor.constraint(equalTo: modePill.centerYAnchor),
+      viewLabel.leadingAnchor.constraint(equalTo: viewIcon.trailingAnchor, constant: 7),
+      viewLabel.centerYAnchor.constraint(equalTo: modePill.centerYAnchor),
+      hints.leadingAnchor.constraint(greaterThanOrEqualTo: viewLabel.trailingAnchor, constant: 20),
+      hints.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+      hints.centerYAnchor.constraint(equalTo: modePill.centerYAnchor),
       // On the whole panel, not the list: Files narrows the list, and this (hidden)
       // message would then widen the window.
       emptyState.centerXAnchor.constraint(equalTo: root.centerXAnchor),
@@ -1168,25 +1253,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
   func styleViewButtons() {
     for (n, button) in viewButtons.enumerated() {
-      let active = n == view && browsing
-      let title = NSMutableAttributedString(
-        string: viewNames[n],
-        attributes: [
-          .font: mono(12, active ? .semibold : .regular),
-          .foregroundColor: active ? (options.glass ? options.fg : options.accent) : options.dim,
-        ])
-      title.append(
-        NSAttributedString(
-          string: "  ⌘\(n + 1)",
-          attributes: [.font: mono(10), .foregroundColor: options.dim.withAlphaComponent(0.6)]))
-      button.attributedTitle = title
-      button.layer?.backgroundColor = active ? options.accent.withAlphaComponent(options.glass ? 0.30 : 0.14).cgColor : nil
-      button.layer?.borderWidth = active && options.glass ? 1 : 0
-      button.layer?.borderColor = options.accent.withAlphaComponent(0.5).cgColor
-      // Padding around the title, so the active pill has some air.
-      button.constraints.forEach { if $0.firstAttribute == .width { button.removeConstraint($0) } }
-      button.widthAnchor.constraint(equalToConstant: title.size().width + 18).isActive = true
-      button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+      let active = n == view
+      button.contentTintColor = active ? options.accent : options.dim
+      button.layer?.backgroundColor = active ? options.accent.withAlphaComponent(options.glass ? 0.22 : 0.16).cgColor : nil
+      button.layer?.borderWidth = active ? 1 : 0
+      button.layer?.borderColor = options.accent.withAlphaComponent(0.4).cgColor
+      button.alphaValue = browsing || active ? 1 : 0.45
     }
   }
 
@@ -1787,17 +1859,52 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
   }
 
+  /// A click selects (a group also opens or closes); a double-click opens. While
+  /// picking a group (⌘G, p, …) a click chooses.
   @objc func clicked() {
     let r = table.clickedRow
     guard r >= 0, r < items.count, selectable(r) else { return }
-    if collapsible, case .row(let i, _) = items[r], rows[i].kind == .group, let event = NSApp.currentEvent,
-      table.convert(event.locationInWindow, from: nil).x < 48
-    {
+    select(r)
+    if !browsing {
+      accept()
+    } else if collapsible, case .row(let i, _) = items[r], rows[i].kind == .group {
       toggle(rows[i].group, open: !expanded.contains(rows[i].group))
-      return
     }
+  }
+
+  @objc func doubleClicked() {
+    let r = table.clickedRow
+    guard browsing, r >= 0, r < items.count, selectable(r) else { return }
     select(r)
     accept()
+  }
+
+  /// A row's hover button: select its row, then do what the key would.
+  @objc func rowAction(_ sender: NSButton) {
+    let r = sender.tag
+    guard browsing, r >= 0, r < items.count, selectable(r) else { return }
+    select(r)
+    switch sender.identifier?.rawValue ?? "" {
+    case "open": accept()
+    case "add": startChoosing()
+    case "rename": view == filesView ? startFileRename() : startRenaming()
+    case "remove": remove()
+    case "reveal": revealInFinder()
+    case "trash": trashSelected()
+    default: break
+    }
+  }
+
+  /// The Files toolbar and breadcrumbs.
+  @objc func crumbClicked(_ sender: NSButton) {
+    guard browsing, let path = sender.identifier?.rawValue else { return }
+    switch path {
+    case "#up": goUp()
+    case "#new": enter(.creatingFile, text: "", placeholder: "new-file.md, or folder/")
+    case "#hidden": _ = filesKey(".", deleting: false)
+    case "#finder": NSWorkspace.shared.activateFileViewerSelecting([cwd])
+    default: cd(URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
+    }
   }
 
   func controlTextDidChange(_ note: Notification) { filter() }
@@ -2186,17 +2293,63 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         keys = [("esc", "close")]
       }
     }
-    let out = NSMutableAttributedString()
-    for (n, (key, text)) in keys.enumerated() {
-      if n > 0 { out.append(NSAttributedString(string: "   ")) }
-      out.append(
-        NSAttributedString(
-          string: key, attributes: [.font: mono(12, .semibold), .foregroundColor: options.fg]))
-      out.append(
-        NSAttributedString(
-          string: " " + text, attributes: [.font: mono(12), .foregroundColor: options.dim]))
+    hints.setViews(keys.map { hintView($0.0, $0.1) }, in: .trailing)
+    updateStatus()
+  }
+
+  /// One footer key: a key cap and the action's icon; the words in the tooltip.
+  /// Keys whose action has no icon show the words instead.
+  func hintView(_ key: String, _ text: String) -> NSView {
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.spacing = 6
+    row.addArrangedSubview(keycap(key))
+    if let symbol = hintSymbol(text) {
+      let icon = NSImageView()
+      icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: text)
+      icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+      icon.contentTintColor = options.dim
+      row.addArrangedSubview(icon)
+    } else {
+      row.addArrangedSubview(label(text, size: 12, color: options.dim))
     }
-    hints.attributedStringValue = out
+    row.toolTip = "\(key)   \(text.capitalizedFirst)"
+    return row
+  }
+
+  /// The icon for a footer action, from its words.
+  func hintSymbol(_ text: String) -> String? {
+    let t = text.lowercased()
+    let table: [(String, String)] = [
+      ("again", "exclamationmark.triangle"), ("apply", "paintbrush"), ("paste", "doc.on.clipboard"),
+      ("uncut", "arrow.uturn.backward"), ("cut", "scissors"), ("copy", "doc.on.doc"),
+      ("add", "plus.rectangle.on.rectangle"), ("create", "plus"), ("new", "plus"), ("move", "arrow.right.square"),
+      ("rename", "pencil"), ("delete", "trash"), ("trash", "trash"), ("remove", "minus.circle"),
+      ("close", "xmark"), ("save", "square.and.arrow.down"), ("search", "magnifyingglass"),
+      ("navigate", "keyboard"), ("finder", "macwindow"), ("hide", "chevron.up"), ("show", "chevron.down"),
+      ("back", "arrow.uturn.backward"), ("clear", "arrow.uturn.backward"), ("up", "arrow.up"), ("in", "arrow.down"),
+      ("go to", "arrow.up.right.square"), ("switch", "arrow.up.right.square"), ("open", "arrow.up.right.square"),
+    ]
+    return table.first { t.hasPrefix($0.0) || t.contains(" " + $0.0) }?.1
+  }
+
+  /// The footer's left side: the mode, then the view (and the folder in Files).
+  func updateStatus() {
+    let mode: String
+    switch self.mode {
+    case .browse: mode = normal ? "NORMAL" : "SEARCH"
+    case .naming: mode = "SAVE"
+    case .choosing: mode = "ADD"
+    case .pasting: mode = "PASTE"
+    case .renaming, .renamingFile: mode = "RENAME"
+    case .creatingFile: mode = "NEW"
+    }
+    modePill.stringValue = mode
+    let strong = normal || !browsing
+    modePill.textColor = strong ? (options.bg ?? .black) : options.accent
+    modeBox.layer?.backgroundColor = strong ? options.accent.cgColor : options.accent.withAlphaComponent(0.16).cgColor
+    viewIcon.image = NSImage(systemSymbolName: viewSymbols[view], accessibilityDescription: nil)
+    viewLabel.stringValue = view == filesView ? tildePath(cwd.path) : viewNames[view]
   }
 
   func tableViewSelectionDidChange(_ notification: Notification) {
@@ -2218,11 +2371,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     case .message: return 40
     case .gap: return 8
     case .newGroup: return 36
-    case .app, .recent: return 34
-    case .file: return 32
+    case .app, .recent: return 36
+    case .file: return 34
     case .crumb: return 32
     case .theme: return 64
-    case .row(let i, _): return rows[i].kind == .group ? 38 : 34
+    case .row(let i, _): return rows[i].kind == .group ? 40 : 36
     }
   }
 
@@ -2265,9 +2418,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   /// An icon, a title and a right-aligned detail, the shape of every selectable row.
   /// One list row. `disclosure` adds a ▸ / ▾ before the icon (collapsed / expanded).
   func line(
-    icon: NSImageView, title: NSAttributedString, detail: NSAttributedString, indent: CGFloat, disclosure: Bool? = nil
+    icon: NSImageView, title: NSAttributedString, detail: NSAttributedString, indent: CGFloat, disclosure: Bool? = nil,
+    actions: [RowAction] = [], row: Int = -1, tip: String? = nil
   ) -> NSView {
     let cell = NSView()
+    cell.toolTip = tip
     var lead = 20 + indent
     if let shown = disclosure {
       let arrow = symbol(shown ? "chevron.down" : "chevron.right", tint: options.dim)
@@ -2293,9 +2448,41 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     titleView.setContentHuggingPriority(NSLayoutConstraint.Priority(240), for: .horizontal)
     detailView.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(500), for: .horizontal)
     detailView.setContentHuggingPriority(NSLayoutConstraint.Priority(260), for: .horizontal)
+    detailView.identifier = NSUserInterfaceItemIdentifier("detail")
     for view in [icon, titleView, detailView] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       cell.addSubview(view)
+    }
+    // Shown on hover, in place of the detail.
+    if !actions.isEmpty, browsing, row >= 0 {
+      let bar = NSStackView()
+      bar.orientation = .horizontal
+      bar.spacing = 2
+      bar.identifier = NSUserInterfaceItemIdentifier("actions")
+      bar.isHidden = true
+      for action in actions {
+        let button = NSButton()
+        button.isBordered = false
+        button.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: action.tip)
+        button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        button.imagePosition = .imageOnly
+        button.contentTintColor = options.fg.withAlphaComponent(0.8)
+        button.toolTip = action.tip
+        button.setAccessibilityLabel(action.tip)
+        button.identifier = NSUserInterfaceItemIdentifier(action.id)
+        button.tag = row
+        button.target = self
+        button.action = #selector(rowAction(_:))
+        button.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        bar.addArrangedSubview(button)
+      }
+      bar.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(bar)
+      NSLayoutConstraint.activate([
+        bar.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -14),
+        bar.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      ])
     }
     NSLayoutConstraint.activate([
       icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: lead),
@@ -2310,6 +2497,98 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       detailView.widthAnchor.constraint(lessThanOrEqualTo: cell.widthAnchor, multiplier: 0.36),
     ])
     return cell
+  }
+
+  let tabActions = [
+    RowAction(id: "open", symbol: "arrow.up.right.square", tip: "Go to the tab   ↵"),
+    RowAction(id: "add", symbol: "plus.rectangle.on.rectangle", tip: "Add to a group   ⌘G"),
+    RowAction(id: "remove", symbol: "xmark", tip: "Close the tab   ⌘⌫"),
+  ]
+  let groupActions = [
+    RowAction(id: "open", symbol: "arrow.up.right.square", tip: "Open all its tabs   ↵"),
+    RowAction(id: "rename", symbol: "pencil", tip: "Rename   ⌘N"),
+    RowAction(id: "remove", symbol: "trash", tip: "Delete the group   ⌘⌫"),
+  ]
+  func linkActions(_ open: Bool) -> [RowAction] {
+    [
+      RowAction(id: "open", symbol: "arrow.up.right.square", tip: open ? "Go to the tab   ↵" : "Open   ↵"),
+      RowAction(id: "add", symbol: "arrow.right.square", tip: "Move to another group   ⌘G"),
+      RowAction(id: "rename", symbol: "pencil", tip: "Rename   ⌘N"),
+      RowAction(id: "remove", symbol: "minus.circle", tip: "Remove from the group   ⌘⌫"),
+    ]
+  }
+  let fileActions = [
+    RowAction(id: "open", symbol: "arrow.up.right.square", tip: "Open   ↵"),
+    RowAction(id: "reveal", symbol: "macwindow", tip: "Show in Finder   ⌘O"),
+    RowAction(id: "rename", symbol: "pencil", tip: "Rename   r"),
+    RowAction(id: "trash", symbol: "trash", tip: "Move to the Trash   dd"),
+  ]
+
+  /// Files, nothing typed: the folder as clickable parts, and a small toolbar.
+  func crumbBar(_ path: String) -> NSView {
+    let cell = NSView()
+    let parts = NSStackView()
+    parts.orientation = .horizontal
+    parts.spacing = 2
+    var built = ""
+    let pieces = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+    for (n, piece) in pieces.enumerated() {
+      built = n == 0 ? (piece == "~" ? "~" : "/" + piece) : built + "/" + piece
+      if n > 0 { parts.addArrangedSubview(label("/", size: 13, color: options.dim.withAlphaComponent(0.6))) }
+      let last = n == pieces.count - 1
+      let button = NSButton()
+      button.isBordered = false
+      button.attributedTitle = NSAttributedString(
+        string: piece, attributes: [.font: mono(13, last ? .semibold : .regular), .foregroundColor: last ? options.fg : options.dim])
+      button.identifier = NSUserInterfaceItemIdentifier(built)
+      button.toolTip = built
+      button.target = self
+      button.action = #selector(crumbClicked(_:))
+      parts.addArrangedSubview(button)
+    }
+    if pieces.isEmpty { parts.addArrangedSubview(label("/", size: 13, color: options.fg)) }
+    let tools = NSStackView()
+    tools.orientation = .horizontal
+    tools.spacing = 4
+    for (id, icon, tip) in [
+      ("#up", "arrow.up", "Up a folder   h"), ("#new", "plus", "New file, or folder/   a"),
+      ("#hidden", showHidden ? "eye.slash" : "eye", showHidden ? "Hide hidden files   ." : "Show hidden files   ."),
+      ("#finder", "macwindow", "Open this folder in Finder"),
+    ] {
+      let button = NSButton()
+      button.isBordered = false
+      button.image = NSImage(systemSymbolName: icon, accessibilityDescription: tip)
+      button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+      button.imagePosition = .imageOnly
+      button.contentTintColor = options.dim
+      button.toolTip = tip
+      button.identifier = NSUserInterfaceItemIdentifier(id)
+      button.target = self
+      button.action = #selector(crumbClicked(_:))
+      button.wantsLayer = true
+      button.layer?.cornerRadius = 6
+      button.layer?.backgroundColor = options.fg.withAlphaComponent(0.05).cgColor
+      button.widthAnchor.constraint(equalToConstant: 26).isActive = true
+      button.heightAnchor.constraint(equalToConstant: 22).isActive = true
+      tools.addArrangedSubview(button)
+    }
+    for view in [parts, tools] as [NSView] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(view)
+    }
+    NSLayoutConstraint.activate([
+      parts.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 14),
+      parts.centerYAnchor.constraint(equalTo: cell.centerYAnchor, constant: 2),
+      parts.trailingAnchor.constraint(lessThanOrEqualTo: tools.leadingAnchor, constant: -12),
+      tools.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -14),
+      tools.centerYAnchor.constraint(equalTo: parts.centerYAnchor),
+    ])
+    return cell
+  }
+
+  /// "Workspace 4" -> "󰍹 4" (the words stay in the tooltip).
+  func workspaceMeta(_ label: String) -> String {
+    label.hasPrefix("Workspace ") ? workspaceGlyph + " " + label.dropFirst(10) : label
   }
 
   func symbol(_ name: String, tint: NSColor) -> NSImageView {
@@ -2327,6 +2606,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     case .theme(let i):
       return themeCard(themes[i])
+
+    case .crumb(let prefix, let path) where prefix.isEmpty && browsing:
+      return crumbBar(path)
 
     case .crumb(let prefix, let path):
       let cell = NSView()
@@ -2384,7 +2666,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         title.append(
           NSAttributedString(string: "/", attributes: [.font: mono(14), .foregroundColor: options.dim]))
       }
-      return line(icon: icon, title: title, detail: detail, indent: 0)
+      return line(
+        icon: icon, title: title, detail: detail, indent: 0, actions: fileActions, row: row,
+        tip: entry.note.isEmpty ? "\(entry.name)   ·   modified \(shortDate(entry.modified))" : entry.note)
 
     case .header(let text):
       let cell = NSView()
@@ -2426,7 +2710,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         icon = symbol("globe", tint: options.dim)
       }
       let detail = NSMutableAttributedString(
-        string: tab.labels[1] + "   ", attributes: [.font: mono(12), .foregroundColor: options.dim])
+        string: workspaceMeta(tab.labels[1]) + "    ", attributes: [.font: mono(12), .foregroundColor: options.dim])
       if let mark = clipMark(tab.identity) { detail.insert(mark.text, at: 0) }
       detail.append(
         NSAttributedString(
@@ -2435,7 +2719,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       return line(
         icon: icon,
         title: highlighted(tab.title, font: mono(14), color: options.fg, lineBreak: .byTruncatingTail),
-        detail: detail, indent: 0)
+        detail: detail, indent: 0, actions: tabActions, row: row,
+        tip: "\(tab.labels[1])   ·   \(tab.shortURL)   ·   ⌘\(recentKeys[slot])")
 
     case .app(let i):
       let app = apps[i]
@@ -2452,7 +2737,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       return line(
         icon: icon,
         title: highlighted(app.name, font: mono(14), color: options.fg, lineBreak: .byTruncatingTail),
-        detail: detail, indent: 0)
+        detail: detail, indent: 0,
+        actions: [RowAction(id: "open", symbol: "arrow.up.right.square", tip: running.contains(app.path) ? "Switch to it   ↵" : "Open   ↵")],
+        row: row, tip: app.path)
 
     case .newGroup(let name):
       let title = NSMutableAttributedString(
@@ -2472,21 +2759,25 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       let pad: CGFloat = indent ? (collapsible ? 42 : 22) : 0
       switch tab.kind {
       case .group:
-        let detail = NSMutableAttributedString(
-          string: tab.detail, attributes: [.font: mono(12), .foregroundColor: options.dim])
-        let open = rows.filter { $0.kind == .link && $0.group == tab.group && $0.isOpen }.count
+        // Icons and numbers: "● 6   󰓩 10"; the words ("6 of 10 tabs open · saved …") on hover.
+        let links = rows.filter { $0.kind == .link && $0.group == tab.group }
+        let open = links.filter(\.isOpen).count
+        let detail = NSMutableAttributedString()
         if open > 0 {
-          detail.insert(
+          detail.append(
             NSAttributedString(
-              string: "● \(open) open   ",
-              attributes: [.font: mono(11, .semibold), .foregroundColor: options.accent]),
-            at: 0)
+              string: "● \(open)     ", attributes: [.font: mono(12, .semibold), .foregroundColor: options.green ?? options.accent]))
         }
+        detail.append(
+          NSAttributedString(string: "\(tabGlyph) \(links.count)", attributes: [.font: mono(12), .foregroundColor: options.dim]))
+        var tip = "\(links.count) \(links.count == 1 ? "tab" : "tabs")"
+        if open > 0 { tip = "\(open) of \(tip) open" }
+        if let saved = tab.detail.range(of: "saved ") { tip += "   ·   " + tab.detail[saved.lowerBound...] }
         return line(
           icon: symbol("rectangle.stack.fill", tint: groupHue(tab.group)),
           title: highlighted(tab.title, font: mono(14, .semibold), color: options.fg, lineBreak: .byTruncatingTail),
           detail: detail, indent: pad,
-          disclosure: collapsible ? expanded.contains(tab.group) : nil)
+          disclosure: collapsible ? expanded.contains(tab.group) : nil, actions: groupActions, row: row, tip: tip)
       case .tab, .link:
         let icon: NSImageView
         if let image = tab.icon {
@@ -2502,8 +2793,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         if tab.isOpen {
           detail.insert(
             NSAttributedString(
-              string: "● open   ",
-              attributes: [.font: mono(11, .semibold), .foregroundColor: options.accent]),
+              string: "●   ", attributes: [.font: mono(12, .semibold), .foregroundColor: options.green ?? options.accent]),
             at: 0)
           let style = NSMutableParagraphStyle()
           style.lineBreakMode = .byTruncatingTail
@@ -2512,12 +2802,15 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let mark = clipMark(tab.identity)
         if let mark { detail.insert(mark.text, at: 0) }
         if mark?.cut == true { icon.alphaValue = 0.4 }
+        var tip = tab.shortURL
+        if tab.kind == .tab { tip = "\(tab.labels[1])   ·   \(tab.labels[0])   ·   \(tab.shortURL)" }
+        if tab.kind == .link { tip = (tab.isOpen ? "Open in Chrome   ·   " : "Saved, not open   ·   ") + tab.shortURL }
         return line(
           icon: icon,
           title: highlighted(
             tab.title, font: mono(14), color: mark?.cut == true ? options.dim : options.fg,
             lineBreak: .byTruncatingTail),
-          detail: detail, indent: pad)
+          detail: detail, indent: pad, actions: tab.kind == .tab ? tabActions : linkActions(tab.isOpen), row: row, tip: tip)
       }
     }
   }

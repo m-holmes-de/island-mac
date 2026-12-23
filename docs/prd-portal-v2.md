@@ -47,23 +47,22 @@ check on screen, commit and push to `main`, then move on.
 
 ## Phase 2 — Mouse and icons
 
-- [ ] **Icon rail** on the left replaces the bottom text tabs: Categories ⌘1,
+- [x] **Icon rail** on the left replaces the bottom text tabs: Categories ⌘1,
   Workspaces ⌘2, Saved groups ⌘3, Files ⌘4, Claude usage ⌘5; Themes ⌘6 at the
   bottom. Tooltips give the name and shortcut. Use SF Symbols (native, crisp at
   every size) instead of drawn paths.
-- [ ] **Rows:** hover highlight; a click selects, a double-click (or a click on an
-  already selected row) opens. A click on a group's chevron expands or collapses it.
-- [ ] **Hover actions** at the right of a row. On a tab: focus, add to group, close.
+- [x] **Rows:** hover highlight; a click selects, a double-click opens. A click on a group's chevron expands or collapses it.
+- [x] **Hover actions** at the right of a row. On a tab: focus, add to group, close.
   On a group: open all, rename, delete. On a file: open, reveal, trash.
-- [ ] **Meta as icons:** a green dot with the open count, a tabs icon with the
+- [x] **Meta as icons:** a green dot with the open count, a tabs icon with the
   count, a workspace chip; tooltips carry "saved 22 Dec 2026", "Workspace 1", etc.
-- [ ] **Footer status line:** mode pill, current view and path, key caps with an
+- [x] **Footer status line:** mode pill, current view and path, key caps with an
   icon; the key's meaning is in its tooltip.
-- [ ] **Files:** clickable breadcrumbs, and toolbar icons for up, new, hidden files
+- [x] **Files:** clickable breadcrumbs, and toolbar icons for up, new, hidden files
   and reveal in Finder.
-- [ ] Scroll-wheel and trackpad scrolling in every list (already native), and
+- [x] Scroll-wheel and trackpad scrolling in every list (already native), and
   click-outside to close.
-- [ ] **Type scale** grows with the larger window (rows ~38 pt, 14–15 pt text).
+- [x] **Type scale** grows with the larger window (rows ~38 pt, 14–15 pt text).
 
 ## Phase 3 — Claude usage view (⌘5)
 
