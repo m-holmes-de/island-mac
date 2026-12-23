@@ -50,7 +50,9 @@ cleanup`). Theme-aware (its colors match the active theme).
 
 ## Theming
 
-Three themes ship: **rose-pine-moon** (default), **one-dark-pro** and **tokyo-night**.
+Seven themes ship: **rose-pine-moon** (default), **one-dark-pro**, **tokyo-night**, and
+**catppuccin**, **gruvbox**, **everforest** and **kanagawa** with Omarchy's palettes and
+wallpapers. The portal's ⌘6 view applies them with one key.
 
 ```bash
 island-theme-select            # fzf picker (also `theme`)

@@ -37,7 +37,8 @@ the same migration-based, idempotent install architecture. User-facing docs:
   to Option+Space): apps (listed by the picker itself), all open Chrome tabs by category
   (`~/.config/island-mac/tab-categories.conf`) or AeroSpace workspace, and saved tab
   groups (`~/.config/island-mac/tab-groups/*.tabs`), plus a yazi-style file browser (⌘4,
-  done by the picker itself in Swift). The picker's live actions call back
+  done by the picker itself in Swift) and a theme picker (⌘6: runs `island-theme-set`).
+  The picker reads `themes/<name>/colors.sh` itself (`--themes-dir`, `--theme`). The picker's live actions call back
   into it as `island-portal --do <verb> ...` and reload with `island-portal --rows`.
   `island-chrome-tabs` is its old name, kept as an alias
 - `island-picker-build` - Compiles `native/island-picker.swift` (the picker popup)
@@ -103,7 +104,11 @@ terminal apps + wallpaper). Targets: **ghostty, tmux, neovim, starship, herdr, t
 - yazi is themed statically (Rose Pine in `config/yazi/`), not switched — matches island.
 - The ghostty template MUST keep `macos-option-as-alt = false` (regeneration would
   otherwise drop it and break Option+L = @).
-- Themes available: `rose-pine-moon` (default), `one-dark-pro`, `tokyo-night`.
+- Themes available: `rose-pine-moon` (default), `one-dark-pro`, `tokyo-night`, and from
+  Omarchy's palettes `catppuccin`, `gruvbox`, `everforest`, `kanagawa` (their wallpapers
+  come from Omarchy too). Optional per-theme vars: `THEME_GREEN` (portal "open" dots),
+  `THEME_NVIM_NAME` (lazy.nvim name, e.g. catppuccin), and an empty `THEME_TUIOS`
+  imports the Ghostty theme into tuios.
 
 ## Testing
 Run `./install.sh` on a macOS machine. It is idempotent. Run it twice — the second

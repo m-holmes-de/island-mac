@@ -12,6 +12,7 @@ THEME_ROSE="#e06c75"
 THEME_PINE="#61afef"
 THEME_FOAM="#56b6c2"
 THEME_IRIS="#c678dd"
+THEME_GREEN="#98c379"
 
 # Semantic mappings
 THEME_BG="$THEME_BASE"

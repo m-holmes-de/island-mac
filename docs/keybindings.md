@@ -60,6 +60,7 @@ below or by clicking them in the footer; the last one is remembered):
 | **⌘2 Workspaces** | Open tabs grouped by Chrome window, labelled with the window's AeroSpace workspace |
 | **⌘3 Saved groups** | Your saved groups, collapsed to one row each with how many of their tabs are open ("● 7 open"). → shows a group's tabs, ← hides them again (or click the arrow); while you search, matching groups open by themselves. Tabs that are open right now are marked "● open" |
 | **⌘4 Files** | A file browser after yazi, with a preview column — see "Files (⌘4)" below |
+| **⌘6 Themes** | The island themes, each drawn in its own colours. ↵ applies one everywhere (Ghostty, Neovim, tuios, iTerm2, the wallpaper) and reopens the portal in it |
 
 | Keys | On | Action |
 |---|---|---|
@@ -148,11 +149,12 @@ edited by hand, synced or written by other tools. Deleted groups go to
 `tab-categories.conf`: one `Category = pattern, pattern` line each, first match
 wins (see the comments in the file).
 
-**Look.** The popup is frosted glass — whatever is behind it, blurred — tinted with
-the active theme (85%) and lit by faint glows in the theme's colours; the selection is an
-accent-to-iris gradient and each saved group gets a colour of its own. It follows
-`island` theme switches. For the flat theme colour instead, set
-`ISLAND_PORTAL_STYLE=solid` in the environment AeroSpace starts it with.
+**Look.** Omarchy-style: the active theme's background, a 2 pt accent border like
+Omarchy's active window, JetBrains Mono everywhere and the footer on the theme's panel
+colour; each saved group gets a colour of its own. It follows every theme switch
+(`island`, `island-theme-set` or ⌘6). For frosted glass instead (tinted with the
+theme and lit by glows in its colours), set `ISLAND_PORTAL_STYLE=glass` in the
+environment AeroSpace starts it with.
 
 **How it works.** Bound in `config/aerospace/aerospace.toml` to `island-portal`
 (`island-chrome-tabs` is its old name and still works). The popup is

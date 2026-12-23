@@ -25,25 +25,24 @@ check on screen, commit and push to `main`, then move on.
 
 ## Phase 1 — Theming
 
-- [ ] **Solid style by default** (`ISLAND_PORTAL_STYLE=solid`): theme `BG`, 2 px
+- [x] **Solid style by default** (`ISLAND_PORTAL_STYLE=solid`): theme `BG`, 2 px
   `ACCENT` border, radius ~12, no blur. Keep glass as the opt-in
   `ISLAND_PORTAL_STYLE=glass`.
-- [ ] **Font:** JetBrains Mono Nerd Font (already installed) for the whole window,
+- [x] **Font:** JetBrains Mono Nerd Font (already installed) for the whole window,
   falling back to the system monospace font.
-- [ ] **Palette contract:** the portal reads every slot it needs from the theme:
+- [x] **Palette contract:** the portal reads every slot it needs from the theme:
   `BG`, `BG_ALT` (rail, footer and search panel), `BG_HIGHLIGHT` (selection),
   `FG`, `FG_DIM`, `ACCENT`, and the six colours `IRIS FOAM GOLD LOVE PINE ROSE`
-  (group tiles, file types, charts). Pass them in one `--theme` argument rather than
-  one flag per colour.
-- [ ] **More themes**, each with `colors.sh`, Ghostty/Neovim/herdr/tuios names and a
-  wallpaper: Rosé Pine (main), Catppuccin Mocha, Gruvbox, Everforest, Kanagawa,
-  Nord and Rosé Pine Dawn (the first light theme). Note: today's `rose-pine-moon`
-  folder actually holds the Rosé Pine *main* palette (`#191724`); split it into
-  `rose-pine` and a true `rose-pine-moon` (`#232136`).
-- [ ] **Themes view (⌘6):** a grid of theme cards (mini preview and swatches).
-  Click or ↵ runs `island-theme-set <name>`, and the portal re-colours itself
-  straight away.
-- [ ] **Light-theme check:** selection, tooltips and the glass style must all read
+  (group tiles, file types, charts) plus `GREEN`. Done as `--themes-dir` + `--theme`:
+  the picker reads the theme's `colors.sh` itself.
+- [x] **More themes**, each with `colors.sh`, Ghostty/Neovim/herdr/tuios names and a
+  wallpaper, using Omarchy's palettes, Neovim plugins and wallpapers: Catppuccin
+  Mocha, Gruvbox (Material), Everforest and Kanagawa. Later, maybe: Nord, Rosé Pine
+  Dawn (light). Note: today's `rose-pine-moon` folder holds the Rosé Pine *main*
+  palette (`#191724`).
+- [x] **Themes view (⌘6):** a grid of theme cards (mini preview and swatches).
+  Click or ↵ runs `island-theme-set <name>` and reopens the portal in the new colours.
+- [ ] *(Later, with a light theme.)* **Light-theme check:** selection, tooltips and the glass style must all read
   well on Rosé Pine Dawn.
 
 ## Phase 2 — Mouse and icons
@@ -92,9 +91,10 @@ check on screen, commit and push to `main`, then move on.
   logs; leave them out unless Claude Code exposes them somewhere readable. Cost in
   dollars is off by default: subscription use isn't billed per token.
 
-## Decisions to confirm (from the mockup review)
+## Decisions (23 Dec 2026)
 
-1. Solid Omarchy look as the default, glass as the option?
-2. Icon rail on the left, or icons in the bottom bar?
-3. Which extra themes (Phase 1 list)?
-4. Monospace font for everything, or only meta and keys?
+1. Solid Omarchy look by default; glass stays as an option.
+2. Icon rail on the left.
+3. Four extra themes, with Omarchy's palettes as the guide: Catppuccin, Gruvbox,
+   Everforest, Kanagawa.
+4. Monospace (JetBrains Mono) for everything.

@@ -4,19 +4,22 @@
 # Bound to ⌘Space in AeroSpace (Spotlight moves to Option+Space). Typing finds
 # apps first (the picker lists them itself), then tabs and saved groups. Shows
 # every tab of every Chrome window in the island-picker popup
-# (native/island-picker.swift, built by island-picker-build) in three views:
+# (native/island-picker.swift, built by island-picker-build) in these views:
 #   ⌘1 Categories   — by site, from ~/.config/island-mac/tab-categories.conf
 #   ⌘2 Workspaces   — by Chrome window, labelled with its AeroSpace workspace
 #   ⌘3 Saved groups — the groups in ~/.config/island-mac/tab-groups/, with their tabs
 #   ⌘4 Files        — a file browser after yazi (h/l up/in, preview, x y p dd), done
 #                     by the picker itself; it reopens in the folder you left
+#   ⌘6 Themes       — the island themes; ↵ runs island-theme-set (Ghostty, Neovim,
+#                     tuios, wallpaper) and reopens the portal in the new colours
 # Enter jumps to a tab, opens a saved tab (or jumps to it when it is already
 # open) or reopens a whole group. ⌘G adds a tab to a group (or moves a saved tab
 # to another), ⌘S saves a section, ⌘N renames, ⌘⌫ closes or removes. "Recent" (the
 # four tabs used last) tops every view: ⌘Q ⌘W ⌘E ⌘R jump to them. Esc switches to
 # vim-style keys (j k h l, x cut, y copy, p paste, dd delete …), / back to typing.
-# The popup is frosted glass tinted with the theme, lit by glows in the theme's
-# colours (ISLAND_PORTAL_STYLE=solid for the flat theme colour).
+# The popup follows the island theme the Omarchy way: the theme's background, a
+# 2 pt accent border, JetBrains Mono (ISLAND_PORTAL_STYLE=glass for frosted glass
+# tinted with the theme and lit by glows in its colours).
 # Without the picker binary it falls back to the text-only `choose`
 # (brew "choose-gui"), tabs only. The first run asks once to let AeroSpace
 # control Chrome.
@@ -27,6 +30,9 @@
 # Internal, used by the picker while it is open:
 #   island-portal --rows            print the picker's rows
 #   island-portal --do <verb> ...   a live action (see native/island-picker.swift)
+# and by island-portal-hub, which mirrors the saved groups into the Link hub:
+#   island-portal --export          every group and its tabs
+#   island-portal --page-keys       the same-page key of each address on stdin
 
 set -eEo pipefail
 
@@ -48,7 +54,9 @@ TAB=$'\t'
 
 # A group file (<slug>.tabs) is plain text:
 #   # name: Geberit
+#   # area: geberit          its id in the Link hub; stays when the group is renamed
 #   # saved: 22 Dec 2026
+#   # hub: off               optional: island-portal-hub leaves this group out
 #   <title> TAB <url>        one line per tab
 #
 # Rows for the picker have 13 TAB-separated fields:
@@ -337,9 +345,29 @@ group_name() {
   if [[ -n $name ]]; then printf '%s' "$name"; else basename "$1" .tabs; fi
 }
 
-# The file of the group called <name> (case-insensitive), created when there is none.
+# A group's area: its "# area:" line, else its file name.
+group_area() {
+  local area
+  area=$(sed -n 's/^# area: //p' "$1" | head -1)
+  if [[ -n $area ]]; then printf '%s' "$area"; else basename "$1" .tabs; fi
+}
+
+# The file of the group with area <id>, if there is one.
+area_file() {
+  local file
+  for file in "$GROUPS_DIR"/*.tabs; do
+    [[ -f $file ]] || continue
+    if [[ $(group_area "$file") == "$1" ]]; then
+      echo "$file"
+      return
+    fi
+  done
+}
+
+# The file of the group called <name> (case-insensitive), created when there is
+# none: with area <area> when that is given and free, else one from the name.
 group_file() {
-  local name="$1" file s n=2
+  local name="$1" area="${2:-}" file s n=2
   for file in "$GROUPS_DIR"/*.tabs; do
     [[ -f $file ]] || continue
     if [[ $(lower "$(group_name "$file")") == "$(lower "$name")" ]]; then
@@ -350,10 +378,37 @@ group_file() {
   s=$(slug "$name")
   [[ -n $s ]] || s="group"
   file="$GROUPS_DIR/$s.tabs"
+  [[ -n $area && -z $(area_file "$area") ]] || area="$s"
   while [[ -e $file ]]; do file="$GROUPS_DIR/$s-$n.tabs"; n=$((n + 1)); done
+  while [[ -n $(area_file "$area") ]]; do area="$s-$n"; n=$((n + 1)); done
   mkdir -p "$GROUPS_DIR"
-  printf '# name: %s\n# saved: %s\n' "$name" "$(date '+%-d %b %Y')" > "$file"
+  printf '# name: %s\n# area: %s\n# saved: %s\n' "$name" "$area" "$(date '+%-d %b %Y')" > "$file"
   echo "$file"
+}
+
+# Every group and its tabs, for island-portal-hub:
+#   group TAB <area> TAB <on|off> TAB <name>
+#   link  TAB <area> TAB <page key> TAB <title> TAB <url>
+export_groups() {
+  local files=() file
+  for file in "$GROUPS_DIR"/*.tabs; do
+    [[ -f $file ]] && files+=("$file")
+  done
+  (( ${#files[@]} )) || return 0
+  awk -F'\t' -v OFS='\t' "$UKEY"'
+    FNR == 1 { flush(); area = FILENAME; sub(/.*\//, "", area); sub(/\.tabs$/, "", area); name = ""; hub = "on"; n = 0 }
+    /^# name: /   { name = substr($0, 9); next }
+    /^# area: /   { area = substr($0, 9); next }
+    /^# hub: off/ { hub = "off"; next }
+    /^#/ || NF < 2 { next }
+    { n++; t[n] = $1; u[n] = $2 }
+    END { flush() }
+    function flush(   i) {
+      if (area == "") return
+      print "group", area, hub, (name != "" ? name : area)
+      for (i = 1; i <= n; i++) print "link", area, ukey(u[i]), t[i], u[i]
+      area = ""
+    }' "${files[@]}"
 }
 
 # add_link <file> <title> <url>: append unless the page is already in the group.
@@ -389,6 +444,15 @@ rewrite() {
   else
     rm -f "$tmp"
   fi
+}
+
+# Write a group's area into its file, so that a rename cannot change it.
+pin_area() {
+  grep -q '^# area: ' "$1" && return 0
+  rewrite "$1" '
+    FNR == 1 && !/^#/ { print "# area: " area }
+    { print }
+    FNR == 1 && /^#/ { print "# area: " area }' -v area="$(group_area "$1")"
 }
 
 # save_group <name> <close:0|1>, the tabs on stdin as "<window> TAB <tab> TAB <title> TAB <url>".
@@ -466,6 +530,7 @@ do_action() {
       file="$1"
       [[ -f $file ]] || return 0
       if [[ $2 == - ]]; then
+        pin_area "$file"
         rewrite "$file" '
           FNR == 1 && !/^# name:/ { print "# name: " name }
           /^# name:/ { print "# name: " name; next }
@@ -496,6 +561,12 @@ do_action() {
       ;;
     paste)  # see paste_items
       paste_items "$@"
+      ;;
+    import)  # <area> <group name> [<title> <url>]: a Link hub area, or one link of it
+      target=$(area_file "$1")
+      [[ -n $target ]] || target=$(group_file "$2" "$1")
+      [[ -z ${4:-} ]] || add_link "$target" "$3" "$4" >/dev/null
+      echo "$(group_name "$target")"
       ;;
   esac
   return 0
@@ -587,35 +658,34 @@ case "${1:-}" in
     build_rows "$ISLAND_CHROME_PID"
     exit 0
     ;;
+  --export)
+    export_groups
+    exit 0
+    ;;
+  --page-keys)  # stdin "<id> TAB <url>" -> "<id> TAB <page key>"
+    awk -F'\t' -v OFS='\t' "$UKEY"'{ print $1, ukey($2) }'
+    exit 0
+    ;;
 esac
 
 pid=$(chrome_pid || true)
 export ISLAND_CHROME_PID="$pid"
 self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 
-# Colours follow the active island theme.
-theme=$(cat "$STATE_DIR/current-theme" 2>/dev/null || true)
-theme="${theme%:dark}"
+# Colours follow the active island theme ("name" or "name:dark").
+current_theme=$(cat "$STATE_DIR/current-theme" 2>/dev/null || true)
+theme="${current_theme%:dark}"
 if [[ -n $theme && -f "$ISLAND_PATH/themes/$theme/colors.sh" ]]; then
   # shellcheck disable=SC1090
   . "$ISLAND_PATH/themes/$theme/colors.sh"
 fi
 
 if [[ -x $PICKER ]]; then
-  colors=()
-  [[ -n ${THEME_BG:-} ]] && colors+=(--bg "$THEME_BG")
-  [[ -n ${THEME_FG:-} ]] && colors+=(--fg "$THEME_FG")
-  [[ -n ${THEME_FG_DIM:-} ]] && colors+=(--dim "$THEME_FG_DIM")
-  [[ -n ${THEME_BG_HIGHLIGHT:-} ]] && colors+=(--sel "$THEME_BG_HIGHLIGHT")
-  [[ -n ${THEME_ACCENT:-} ]] && colors+=(--accent "$THEME_ACCENT")
-  # The theme's other colours light the glass and colour the saved groups.
-  palette=""
-  for c in "${THEME_IRIS:-}" "${THEME_FOAM:-}" "${THEME_GOLD:-}" "${THEME_LOVE:-}" "${THEME_ROSE:-}"; do
-    [[ -n $c ]] && palette="$palette${palette:+,}$c"
-  done
-  [[ -n $palette ]] && colors+=(--palette "$palette")
-  # ISLAND_PORTAL_STYLE=solid: the flat theme colour instead of frosted glass.
-  colors+=(--style "${ISLAND_PORTAL_STYLE:-glass}")
+  # The picker reads the theme's colors.sh itself (and lists the others for ⌘6).
+  colors=(--themes-dir "$ISLAND_PATH/themes")
+  [[ -n $theme ]] && colors+=(--theme "$current_theme")
+  # ISLAND_PORTAL_STYLE=glass: frosted glass with glows instead of the flat theme colour.
+  colors+=(--style "${ISLAND_PORTAL_STYLE:-solid}")
   view=$(cat "$VIEW_FILE" 2>/dev/null || echo 0)
   mkdir -p "$STATE_DIR"
   # One pipeline, so the popup opens at once and the rows stream in when Chrome
@@ -644,6 +714,12 @@ case "$verb" in
   open) [[ -n $pid ]] && remember_tab "$(activate_tab "$pid" "$a" "$b")" ;;
   open-group) [[ -f $a ]] && open_group "$a" ;;
   open-link) open_link "$a" "$pid" ;;
+  theme)
+    # ⌘6: switch the whole Mac's theme, then reopen the portal in its new colours.
+    [[ -d "$ISLAND_PATH/themes/$a" ]] || exit 0
+    "$ISLAND_PATH/bin/island-theme-set" "$a" >/dev/null 2>&1 || notify "island-portal" "Couldn't switch to the theme $a"
+    exec "$self"
+    ;;
   save | stash)
     [[ $verb == stash ]] && close=1 || close=0
     printf '%s\n' "$result" | sed 1d | save_group "$a" "$close"

@@ -51,14 +51,20 @@
 // Favicons come from Chrome's local "Favicons" SQLite databases (opened
 // read-only/immutable, so a running Chrome is not disturbed) — no network.
 //
-// Options: --bg --fg --dim --sel --accent <hex>   theme colours (default: system look)
+// Options: --themes-dir <dir> --theme <name>     the island theme (themes/<name>/colors.sh) for every
+//                                                 colour; "<name>:dark" is its pure-black variant.
+//                                                 ⌘6 Themes lists the folder and applies one
+//                                                 (prints "theme <name>")
+//          --bg --fg --dim --sel --accent <hex>   single colours instead (default: system look)
 //          --palette <hex,hex,…>                  the theme's other colours (iris, foam, gold, love, rose)
-//          --style glass|solid                    frosted glass with glows (default), or the flat --bg
+//          --style solid|glass                    the flat theme colour with an accent border, like
+//                                                 Omarchy (default), or frosted glass with glows
 //          --tint <0-1>                           how much of --bg lies over the glass (0.85)
 //          --capture <file.png>                   show, then screenshot the real window (for development)
 //          --prompt <text>                        placeholder of the search field
 //          --query <text>                         initial filter
-//          --view <0|1|2|3>                       initial view (categories, workspaces, saved, files)
+//          --view <0-5>                           initial view (categories, workspaces, saved, files,
+//                                                 Claude usage, themes)
 //          --view-state <file>                    remember the view here when it changes
 //          --action <script>                      runs the live actions (see above)
 //          --files-dir <dir>                      where Files starts
@@ -104,7 +110,11 @@ struct Options {
   var filesDir: String?
   var filesState: String?
   var palette: [NSColor] = []  // the theme's other colours (iris, foam, gold, love, rose): glows, group colours
-  var glass = true  // frosted, with gradient glows; false: the flat theme colour
+  var alt: NSColor?  // panels: the footer (THEME_BG_ALT)
+  var green: NSColor?  // "open" dots (THEME_GREEN)
+  var themesDir: String?
+  var themeName = ""  // the active island theme, e.g. "tokyo-night" or "tokyo-night:dark"
+  var glass = false  // frosted, with gradient glows; false: the flat theme colour, Omarchy-style
   var tint: CGFloat = 0.85  // how much of the theme colour lies over the frosted glass
   var capture: String?
 }
@@ -139,6 +149,55 @@ final class FadeLine: NSView {
   }
 }
 
+/// An island theme, read from themes/<name>/colors.sh.
+struct Theme {
+  let name: String  // folder name, e.g. "tokyo-night"
+  let title: String  // from the file's first comment, e.g. "Tokyo Night (Storm)"
+  let vars: [String: String]  // THEME_* -> value, $THEME_* references resolved
+
+  func paint(_ key: String) -> NSColor? { vars["THEME_" + key].flatMap { color(hex: $0) } }
+  var ghostty: String { vars["THEME_GHOSTTY"] ?? "" }
+}
+
+func loadTheme(_ dir: String, _ name: String) -> Theme? {
+  guard let text = try? String(contentsOfFile: "\(dir)/\(name)/colors.sh", encoding: .utf8) else { return nil }
+  var vars: [String: String] = [:]
+  var title = name
+  for raw in text.split(separator: "\n") {
+    let line = raw.trimmingCharacters(in: .whitespaces)
+    if line.hasPrefix("#") {
+      if title == name { title = String(line.dropFirst()).trimmingCharacters(in: .whitespaces) }
+      continue
+    }
+    guard line.hasPrefix("THEME_"), let eq = line.firstIndex(of: "=") else { continue }
+    var value = String(line[line.index(after: eq)...]).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+    if value.hasPrefix("$") { value = vars[String(value.dropFirst()).trimmingCharacters(in: CharacterSet(charactersIn: "{}"))] ?? "" }
+    vars[String(line[..<eq])] = value
+  }
+  // "(palette from Omarchy's …)" and the like stay out of the title.
+  if let paren = title.range(of: " (palette") { title = String(title[..<paren.lowerBound]) }
+  return Theme(name: name, title: title, vars: vars)
+}
+
+func listThemes(_ dir: String) -> [Theme] {
+  ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).sorted().compactMap { loadTheme(dir, $0) }
+}
+
+/// JetBrains Mono (the Nerd Font build island-mac installs) everywhere, like the terminal.
+var monoFonts: [String: NSFont] = [:]
+func mono(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
+  let w = weight.rawValue >= NSFont.Weight.bold.rawValue ? 9
+    : weight.rawValue >= NSFont.Weight.semibold.rawValue ? 8
+    : weight.rawValue >= NSFont.Weight.medium.rawValue ? 6 : 5
+  let key = "\(size)/\(w)"
+  if let font = monoFonts[key] { return font }
+  let font =
+    NSFontManager.shared.font(withFamily: "JetBrainsMono Nerd Font", traits: [], weight: w, size: size)
+    ?? .monospacedSystemFont(ofSize: size, weight: weight)
+  monoFonts[key] = font
+  return font
+}
+
 var options = Options()
 do {
   var args = Array(CommandLine.arguments.dropFirst())
@@ -153,17 +212,36 @@ do {
     case "--accent": options.accent = color(hex: value) ?? options.accent
     case "--prompt": options.prompt = value
     case "--query": options.query = value
-    case "--view": options.view = min(max(Int(value) ?? 0, 0), 3)
+    case "--view": options.view = min(max(Int(value) ?? 0, 0), 5)
     case "--view-state": options.viewState = value
     case "--action": options.action = value
     case "--snapshot": options.snapshot = value
     case "--files-dir": options.filesDir = value
     case "--files-state": options.filesState = value
     case "--palette": options.palette = value.split(separator: ",").compactMap { color(hex: String($0)) }
-    case "--style": options.glass = value != "solid"
+    case "--style": options.glass = value == "glass"
+    case "--themes-dir": options.themesDir = value
+    case "--theme": options.themeName = value
     case "--tint": options.tint = CGFloat(Double(value) ?? 0.85)
     case "--capture": options.capture = value
     default: break
+    }
+  }
+  // The island theme sets every colour at once.
+  let parts = options.themeName.split(separator: ":").map(String.init)
+  if let dir = options.themesDir, let name = parts.first, let theme = loadTheme(dir, name) {
+    options.bg = theme.paint("BG") ?? options.bg
+    options.fg = theme.paint("FG") ?? options.fg
+    options.dim = theme.paint("FG_DIM") ?? options.dim
+    options.sel = theme.paint("BG_HIGHLIGHT") ?? options.sel
+    options.accent = theme.paint("ACCENT") ?? options.accent
+    options.alt = theme.paint("BG_ALT")
+    options.green = theme.paint("GREEN")
+    options.palette = ["IRIS", "FOAM", "GOLD", "LOVE", "ROSE"].compactMap { theme.paint($0) }
+    if parts.count > 1, parts[1] == "dark" {  // island-theme-set --dark
+      options.bg = color(hex: "#000000")
+      options.alt = color(hex: "#0a0a0a")
+      options.sel = color(hex: "#141414") ?? options.sel
     }
   }
 }
@@ -463,8 +541,16 @@ final class RowView: NSTableRowView {
   override func drawSelection(in dirtyRect: NSRect) {
     // Accent-tinted: a theme's own highlight colour is too close to its background.
     guard options.glass else {
-      options.accent.withAlphaComponent(0.24).setFill()
-      NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 1), xRadius: 7, yRadius: 7).fill()
+      // The theme's highlight, warmed with the accent (some themes' highlight is close
+      // to their background), and a thin accent edge.
+      let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 8.5, dy: 1.5), xRadius: 8, yRadius: 8)
+      options.sel.setFill()
+      pill.fill()
+      options.accent.withAlphaComponent(0.16).setFill()
+      pill.fill()
+      options.accent.withAlphaComponent(0.45).setStroke()
+      pill.lineWidth = 1
+      pill.stroke()
       return
     }
     // Glass: a gradient pill, accent into iris, with a bright rim.
@@ -604,12 +690,19 @@ enum Item {
   case recent(Int, slot: Int)  // a tab in "Recent", reached with ⌘Q / ⌘W / ⌘E / ⌘R
   case file(Int)  // index into `fileRows` (⌘4)
   case crumb(String, path: String)  // a header with a folder path, e.g. "In", "~/Projects"
+  case theme(Int)  // index into `themes` (⌘6)
 }
 
 let recentKeys = ["Q", "W", "E", "R"]
 
-let viewNames = ["Categories", "Workspaces", "Saved groups", "Files"]
+let viewNames = ["Categories", "Workspaces", "Saved groups", "Files", "Claude usage", "Themes"]
 let filesView = 3
+let usageView = 4  // not built yet: its button stays hidden
+let themesView = 5
+
+/// The island themes (⌘6), read once.
+let themes: [Theme] = options.themesDir.map(listThemes) ?? []
+var currentThemeName: String { options.themeName.split(separator: ":").first.map(String.init) ?? "" }
 
 /// What the search field is for right now.
 enum Mode {
@@ -655,7 +748,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   var listBeside: NSLayoutConstraint!  // the list stops at the preview (Files)
   var items: [Item] = []
   var tokens: [String] = []
-  var view = options.view
+  var view = options.view == usageView ? 0 : options.view
   var mode = Mode.browse
   var browseQuery = ""  // the search to return to when a mode ends
   var countText = ""
@@ -741,10 +834,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       root = NSView()
       root.wantsLayer = true
       root.layer?.backgroundColor = options.bg!.cgColor
-      root.layer?.borderWidth = 1
-      root.layer?.borderColor = options.sel.cgColor
+      // Omarchy's active-window look: the accent as a 2 pt border.
+      root.layer?.borderWidth = 2
+      root.layer?.borderColor = options.accent.cgColor
     }
-    root.layer?.cornerRadius = options.glass ? 18 : 14
+    root.layer?.cornerRadius = options.glass ? 18 : 12
     root.layer?.masksToBounds = true
     window.contentView = root
     if options.glass { addBackdrop(to: root, size: size) }
@@ -757,7 +851,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     field.isBordered = false
     field.drawsBackground = false
     field.focusRingType = .none
-    field.font = .systemFont(ofSize: 20)
+    field.font = mono(18)
     field.textColor = options.fg
     field.cell?.usesSingleLineMode = true
     field.cell?.isScrollable = true
@@ -765,7 +859,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     field.stringValue = options.query
     setPlaceholder(prompt)
 
-    count.font = .systemFont(ofSize: 12)
+    count.font = mono(12)
     count.textColor = options.dim
     count.setContentHuggingPriority(.required, for: .horizontal)
     count.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -818,15 +912,21 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       button.target = self
       button.action = #selector(viewClicked(_:))
       button.setContentHuggingPriority(.required, for: .horizontal)
+      button.isHidden = n == usageView || (n == themesView && themes.isEmpty)
       tabs.addArrangedSubview(button)
     }
+    // Solid: the footer sits on the theme's panel colour, like a status line.
+    let footBg = NSView()
+    footBg.wantsLayer = true
+    footBg.layer?.backgroundColor = (options.alt ?? options.sel.withAlphaComponent(0.4)).cgColor
+    footBg.isHidden = options.glass || options.bg == nil
     hints.lineBreakMode = .byTruncatingHead
     hints.alignment = .right
     hints.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
     buildEmptyState()
     buildPreview()
-    for view in [searchPill, glass, field, count, rule, scroll, footRule, tabs, hints, emptyState, previewPane] as [NSView] {
+    for view in [searchPill, glass, field, count, rule, scroll, footBg, footRule, tabs, hints, emptyState, previewPane] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
@@ -858,6 +958,10 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       footRule.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       footRule.trailingAnchor.constraint(equalTo: root.trailingAnchor),
       footRule.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -40),
+      footBg.topAnchor.constraint(equalTo: footRule.bottomAnchor),
+      footBg.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      footBg.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+      footBg.bottomAnchor.constraint(equalTo: root.bottomAnchor),
       tabs.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
       tabs.centerYAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
       hints.leadingAnchor.constraint(greaterThanOrEqualTo: tabs.trailingAnchor, constant: 16),
@@ -876,8 +980,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     filter()
   }
 
-  /// Section titles: the theme's iris on glass, else dim.
-  var headerColor: NSColor { options.glass ? hue(0).withAlphaComponent(0.9) : options.dim }
+  /// Section titles: the theme's iris.
+  var headerColor: NSColor { hue(0).withAlphaComponent(options.glass ? 0.9 : 1) }
 
   /// Under the glass: the theme colour as a tint, glows in the theme's colours
   /// (iris top right, accent bottom left, foam behind the search), a sheen along
@@ -944,12 +1048,13 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
   /// The search field's placeholder while browsing.
   var prompt: String {
-    view == filesView ? "Find a file or folder — here, below, or one you often visit" : options.prompt
+    view == filesView ? "Find a file or folder — here, below, or one you often visit"
+      : view == themesView ? "Search themes" : options.prompt
   }
 
   func setPlaceholder(_ text: String) {
     field.placeholderAttributedString = NSAttributedString(
-      string: text, attributes: [.foregroundColor: options.dim, .font: NSFont.systemFont(ofSize: 20)])
+      string: text, attributes: [.foregroundColor: options.dim, .font: mono(18)])
   }
 
   // MARK: Empty state (Saved groups view, no groups yet)
@@ -957,7 +1062,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   /// A key drawn as a small keycap.
   func keycap(_ key: String) -> NSView {
     let label = NSTextField(labelWithString: key)
-    label.font = .systemFont(ofSize: 12, weight: .semibold)
+    label.font = mono(12, .semibold)
     label.textColor = options.fg
     let cap = NSView()
     cap.wantsLayer = true
@@ -980,7 +1085,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     -> NSTextField
   {
     let label = NSTextField(wrappingLabelWithString: string)
-    label.font = .systemFont(ofSize: size, weight: weight)
+    label.font = mono(size, weight)
     label.textColor = color ?? options.dim
     label.isSelectable = false
     return label
@@ -989,7 +1094,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   /// One numbered step: words and keys, e.g. ["Press", "⌘1", "to see your tabs"] (keys start with ⌘ or ↵).
   func step(_ number: Int, _ parts: [String]) -> NSView {
     let badge = NSTextField(labelWithString: "\(number)")
-    badge.font = .systemFont(ofSize: 11, weight: .bold)
+    badge.font = mono(11, .bold)
     badge.textColor = options.accent
     badge.alignment = .center
     let circle = NSView()
@@ -1014,7 +1119,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         row.addArrangedSubview(keycap(part))
       } else {
         let label = NSTextField(labelWithString: part)
-        label.font = .systemFont(ofSize: 13)
+        label.font = mono(13)
         label.textColor = options.fg
         row.addArrangedSubview(label)
       }
@@ -1067,13 +1172,13 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       let title = NSMutableAttributedString(
         string: viewNames[n],
         attributes: [
-          .font: NSFont.systemFont(ofSize: 12, weight: active ? .semibold : .regular),
+          .font: mono(12, active ? .semibold : .regular),
           .foregroundColor: active ? (options.glass ? options.fg : options.accent) : options.dim,
         ])
       title.append(
         NSAttributedString(
           string: "  ⌘\(n + 1)",
-          attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: options.dim.withAlphaComponent(0.6)]))
+          attributes: [.font: mono(10), .foregroundColor: options.dim.withAlphaComponent(0.6)]))
       button.attributedTitle = title
       button.layer?.backgroundColor = active ? options.accent.withAlphaComponent(options.glass ? 0.30 : 0.14).cgColor : nil
       button.layer?.borderWidth = active && options.glass ? 1 : 0
@@ -1201,6 +1306,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       tokens = folded(field.stringValue).split(separator: " ").map(String.init)
       if view == filesView {
         browseFiles()
+      } else if view == themesView {
+        browseThemes()
       } else {
         browseRecent()
         browseApps()
@@ -1211,6 +1318,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let r = min(keep, items.count - 1)
         if selectable(r) { select(r) } else { move(from: r, by: 1) }
         if table.selectedRow < 0 { move(from: items.count, by: -1) }
+      } else if view == themesView, tokens.isEmpty, let r = activeThemeRow {  // Themes lands on the active one
+        select(r)
+        table.scrollRowToVisible(r)
       } else {
         move(from: -1, by: 1)
       }
@@ -1397,7 +1507,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
   func selectable(_ r: Int) -> Bool {
     switch (mode, items[r]) {
-    case (.browse, .row), (.browse, .app), (.browse, .recent), (.browse, .file): return true
+    case (.browse, .row), (.browse, .app), (.browse, .recent), (.browse, .file), (.browse, .theme): return true
     case (.choosing, .newGroup), (.pasting, .newGroup): return true
     case (.choosing, .row(let i, _)), (.pasting, .row(let i, _)): return rows[i].kind == .group
     default: return false
@@ -1539,6 +1649,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     case .browse:
       if view == filesView {
         openSelectedFile()
+        return
+      }
+      if view == themesView {
+        let r = table.selectedRow
+        if r >= 0, r < items.count, case .theme(let i) = items[r] { finish("theme\t\(themes[i].name)") }
         return
       }
       let r = table.selectedRow
@@ -1807,6 +1922,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     case "/", "i": setNormal(false)
     case "q": exit(1)
     case "1", "2", "3", "4": setView(Int(event.characters!)! - 1)
+    case "6": if !themes.isEmpty { setView(themesView) }
     default: break
     }
     return true
@@ -1931,7 +2047,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     return (
       NSAttributedString(
         string: c.cut ? "✂ cut   " : "⧉ copied   ",
-        attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.accent]),
+        attributes: [.font: mono(11, .semibold), .foregroundColor: options.accent]),
       c.cut
     )
   }
@@ -1977,6 +2093,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     switch event.keyCode {
     case 18, 19, 20, 21:  // 1 2 3 4
       setView(Int(event.keyCode) - 18)
+    case 22:  // 6
+      if !themes.isEmpty { setView(themesView) }
     case 12, 13, 14, 15:  // Q W E R: the recent tabs
       guard browsing else { return false }
       openRecent([12: 0, 13: 1, 14: 2, 15: 3][Int(event.keyCode)]!)
@@ -2022,6 +2140,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       keys = [("↵", isNew ? "create group & paste" : "paste into this group"), ("esc", "back")]
     case .browse where view == filesView:
       keys = fileHints()
+    case .browse where view == themesView:
+      keys = [("↵", "apply everywhere: Ghostty, Neovim, wallpaper, portal"), (normal ? "/" : "esc", normal ? "search" : "navigate")]
     case .browse:
       let r = table.selectedRow
       if r >= 0, r < items.count, case .app(let i) = items[r] {
@@ -2071,10 +2191,10 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       if n > 0 { out.append(NSAttributedString(string: "   ")) }
       out.append(
         NSAttributedString(
-          string: key, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: options.fg]))
+          string: key, attributes: [.font: mono(12, .semibold), .foregroundColor: options.fg]))
       out.append(
         NSAttributedString(
-          string: " " + text, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: options.dim]))
+          string: " " + text, attributes: [.font: mono(12), .foregroundColor: options.dim]))
     }
     hints.attributedStringValue = out
   }
@@ -2101,6 +2221,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     case .app, .recent: return 34
     case .file: return 32
     case .crumb: return 32
+    case .theme: return 64
     case .row(let i, _): return rows[i].kind == .group ? 38 : 34
     }
   }
@@ -2138,7 +2259,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor) -> NSTextField {
     NSTextField(
       labelWithAttributedString: NSAttributedString(
-        string: text, attributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color]))
+        string: text, attributes: [.font: mono(size, weight), .foregroundColor: color]))
   }
 
   /// An icon, a title and a right-aligned detail, the shape of every selectable row.
@@ -2204,19 +2325,22 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     case .gap:
       return NSView()
 
+    case .theme(let i):
+      return themeCard(themes[i])
+
     case .crumb(let prefix, let path):
       let cell = NSView()
       let text = NSMutableAttributedString(
         string: prefix.isEmpty ? "" : prefix.uppercased() + "  ",
-        attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: headerColor, .kern: 0.6])
+        attributes: [.font: mono(11, .semibold), .foregroundColor: headerColor, .kern: 0.6])
       let cut = path.range(of: "/", options: .backwards).map { path.index(after: $0.lowerBound) } ?? path.startIndex
       text.append(
         NSAttributedString(
-          string: String(path[..<cut]), attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: options.dim]))
+          string: String(path[..<cut]), attributes: [.font: mono(13), .foregroundColor: options.dim]))
       text.append(
         NSAttributedString(
           string: String(path[cut...]),
-          attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: options.fg]))
+          attributes: [.font: mono(13, .semibold), .foregroundColor: options.fg]))
       let title = NSTextField(labelWithAttributedString: text)
       title.lineBreakMode = .byTruncatingHead
       title.translatesAutoresizingMaskIntoConstraints = false
@@ -2239,7 +2363,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         detail.append(
           NSAttributedString(
             string: mark.cut ? "✂ cut   " : "⧉ copied   ",
-            attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.accent]))
+            attributes: [.font: mono(11, .semibold), .foregroundColor: options.accent]))
         if mark.cut { icon.alphaValue = 0.4 }
       }
       var info = entry.note
@@ -2248,17 +2372,17 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         info = size + shortDate(entry.modified)
       }
       detail.append(
-        highlighted(info, font: .systemFont(ofSize: 12), color: options.dim, lineBreak: .byTruncatingHead))
+        highlighted(info, font: mono(12), color: options.dim, lineBreak: .byTruncatingHead))
       let style = NSMutableParagraphStyle()
       style.lineBreakMode = entry.note.isEmpty ? .byTruncatingTail : .byTruncatingHead
       detail.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: detail.length))
       let faded = mark?.cut == true || entry.hidden
       let title = highlighted(
-        entry.name, font: .systemFont(ofSize: 14, weight: entry.isDir ? .medium : .regular),
+        entry.name, font: mono(14, entry.isDir ? .medium : .regular),
         color: faded ? options.dim : options.fg, lineBreak: .byTruncatingMiddle)
       if entry.isDir {
         title.append(
-          NSAttributedString(string: "/", attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: options.dim]))
+          NSAttributedString(string: "/", attributes: [.font: mono(14), .foregroundColor: options.dim]))
       }
       return line(icon: icon, title: title, detail: detail, indent: 0)
 
@@ -2268,7 +2392,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         labelWithAttributedString: NSAttributedString(
           string: text.uppercased(),
           attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: headerColor, .kern: 0.8,
+            .font: mono(11, .semibold), .foregroundColor: headerColor, .kern: 0.8,
           ]))
       title.translatesAutoresizingMaskIntoConstraints = false
       cell.addSubview(title)
@@ -2302,15 +2426,15 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         icon = symbol("globe", tint: options.dim)
       }
       let detail = NSMutableAttributedString(
-        string: tab.labels[1] + "   ", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: options.dim])
+        string: tab.labels[1] + "   ", attributes: [.font: mono(12), .foregroundColor: options.dim])
       if let mark = clipMark(tab.identity) { detail.insert(mark.text, at: 0) }
       detail.append(
         NSAttributedString(
           string: "⌘" + recentKeys[slot],
-          attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: options.accent]))
+          attributes: [.font: mono(12, .semibold), .foregroundColor: options.accent]))
       return line(
         icon: icon,
-        title: highlighted(tab.title, font: .systemFont(ofSize: 14), color: options.fg, lineBreak: .byTruncatingTail),
+        title: highlighted(tab.title, font: mono(14), color: options.fg, lineBreak: .byTruncatingTail),
         detail: detail, indent: 0)
 
     case .app(let i):
@@ -2322,25 +2446,25 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         running.contains(app.path)
         ? NSAttributedString(
           string: "● running",
-          attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.accent])
+          attributes: [.font: mono(11, .semibold), .foregroundColor: options.accent])
         : NSAttributedString(
-          string: "Application", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: options.dim])
+          string: "Application", attributes: [.font: mono(12), .foregroundColor: options.dim])
       return line(
         icon: icon,
-        title: highlighted(app.name, font: .systemFont(ofSize: 14), color: options.fg, lineBreak: .byTruncatingTail),
+        title: highlighted(app.name, font: mono(14), color: options.fg, lineBreak: .byTruncatingTail),
         detail: detail, indent: 0)
 
     case .newGroup(let name):
       let title = NSMutableAttributedString(
-        string: "New group ", attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: options.dim])
+        string: "New group ", attributes: [.font: mono(14), .foregroundColor: options.dim])
       title.append(
         NSAttributedString(
-          string: "“\(name)”", attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: options.fg]))
+          string: "“\(name)”", attributes: [.font: mono(14, .semibold), .foregroundColor: options.fg]))
       return line(
         icon: symbol("plus.circle.fill", tint: options.accent), title: title,
         detail: NSAttributedString(
           string: browsing ? "" : { if case .pasting = mode { return "create it and paste" }; return "create it and add the tab" }(),
-          attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: options.dim]),
+          attributes: [.font: mono(12), .foregroundColor: options.dim]),
         indent: 0)
 
     case .row(let i, let indent):
@@ -2349,18 +2473,18 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       switch tab.kind {
       case .group:
         let detail = NSMutableAttributedString(
-          string: tab.detail, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: options.dim])
+          string: tab.detail, attributes: [.font: mono(12), .foregroundColor: options.dim])
         let open = rows.filter { $0.kind == .link && $0.group == tab.group && $0.isOpen }.count
         if open > 0 {
           detail.insert(
             NSAttributedString(
               string: "● \(open) open   ",
-              attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.accent]),
+              attributes: [.font: mono(11, .semibold), .foregroundColor: options.accent]),
             at: 0)
         }
         return line(
-          icon: symbol("rectangle.stack.fill", tint: options.glass ? groupHue(tab.group) : options.accent),
-          title: highlighted(tab.title, font: .systemFont(ofSize: 14, weight: .semibold), color: options.fg, lineBreak: .byTruncatingTail),
+          icon: symbol("rectangle.stack.fill", tint: groupHue(tab.group)),
+          title: highlighted(tab.title, font: mono(14, .semibold), color: options.fg, lineBreak: .byTruncatingTail),
           detail: detail, indent: pad,
           disclosure: collapsible ? expanded.contains(tab.group) : nil)
       case .tab, .link:
@@ -2373,13 +2497,13 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
           icon = symbol("globe", tint: options.dim)
         }
         let detail = highlighted(
-          tab.detail.isEmpty ? tab.shortURL : tab.detail, font: .systemFont(ofSize: 12), color: options.dim,
+          tab.detail.isEmpty ? tab.shortURL : tab.detail, font: mono(12), color: options.dim,
           lineBreak: .byTruncatingTail)
         if tab.isOpen {
           detail.insert(
             NSAttributedString(
               string: "● open   ",
-              attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: options.accent]),
+              attributes: [.font: mono(11, .semibold), .foregroundColor: options.accent]),
             at: 0)
           let style = NSMutableParagraphStyle()
           style.lineBreakMode = .byTruncatingTail
@@ -2391,7 +2515,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         return line(
           icon: icon,
           title: highlighted(
-            tab.title, font: .systemFont(ofSize: 14), color: mark?.cut == true ? options.dim : options.fg,
+            tab.title, font: mono(14), color: mark?.cut == true ? options.dim : options.fg,
             lineBreak: .byTruncatingTail),
           detail: detail, indent: pad)
       }
@@ -2922,10 +3046,10 @@ extension Controller {
 extension Controller {
   func buildPreview() {
     let divider = FadeLine(vertical: true)
-    previewTitle.font = .systemFont(ofSize: 14, weight: .semibold)
+    previewTitle.font = mono(14, .semibold)
     previewTitle.textColor = options.fg
     previewTitle.lineBreakMode = .byTruncatingMiddle
-    previewMeta.font = .systemFont(ofSize: 11)
+    previewMeta.font = mono(11)
     previewMeta.textColor = options.dim
     previewMeta.lineBreakMode = .byTruncatingTail
     previewImage.imageScaling = .scaleProportionallyDown
@@ -2976,19 +3100,19 @@ extension Controller {
     ])
   }
 
-  func showPreviewText(_ text: String, mono: Bool) {
+  func showPreviewText(_ text: String, mono code: Bool) {
     previewImage.isHidden = true
     previewImage.image = nil
     previewText.isHidden = false
     let style = NSMutableParagraphStyle()
     style.lineBreakMode = .byClipping
-    style.lineSpacing = mono ? 1 : 4
+    style.lineSpacing = code ? 2 : 4
     previewText.textStorage?.setAttributedString(
       NSAttributedString(
         string: text,
         attributes: [
-          .font: mono ? NSFont.monospacedSystemFont(ofSize: 11, weight: .regular) : NSFont.systemFont(ofSize: 12),
-          .foregroundColor: mono ? options.fg.withAlphaComponent(0.85) : options.dim, .paragraphStyle: style,
+          .font: mono(12),
+          .foregroundColor: code ? options.fg.withAlphaComponent(0.85) : options.dim, .paragraphStyle: style,
         ]))
   }
 
@@ -3050,6 +3174,86 @@ extension Controller {
         if generation == self.previewGeneration { self.showPreviewImage(image) }
       }
     }
+  }
+}
+
+// MARK: - Themes view (⌘6)
+
+extension Controller {
+  func browseThemes() {
+    let hits = themes.indices.filter { i in
+      tokens.allSatisfy { folded(themes[i].title + " " + themes[i].name + " " + themes[i].ghostty).contains($0) }
+    }
+    items.append(.header("Themes"))
+    items += hits.map { .theme($0) }
+    if hits.isEmpty { items.append(.message("No theme matches “\(field.stringValue)”.")) }
+    setCount("\(themes.count) themes")
+  }
+
+  var activeThemeRow: Int? {
+    items.firstIndex { if case .theme(let i) = $0 { return themes[i].name == currentThemeName }; return false }
+  }
+
+  /// A theme drawn in its own colours: its background, its name in its foreground,
+  /// a line of "code" and its palette as dots.
+  func themeCard(_ theme: Theme) -> NSView {
+    let cell = NSView()
+    let card = NSView()
+    card.wantsLayer = true
+    let bg = theme.paint("BG") ?? .black
+    let fg = theme.paint("FG") ?? .white
+    let dim = theme.paint("FG_DIM") ?? fg
+    let accent = theme.paint("ACCENT") ?? fg
+    card.layer?.backgroundColor = bg.cgColor
+    card.layer?.cornerRadius = 9
+    card.layer?.borderWidth = 1
+    card.layer?.borderColor = (theme.paint("BG_HIGHLIGHT") ?? dim).cgColor
+
+    let name = NSMutableAttributedString(
+      string: theme.title, attributes: [.font: mono(14, .bold), .foregroundColor: fg])
+    if theme.name == currentThemeName {
+      name.append(NSAttributedString(string: "   ● in use", attributes: [.font: mono(11, .semibold), .foregroundColor: accent]))
+    }
+    let title = NSTextField(labelWithAttributedString: name)
+    // A line of "code" in the theme's colours.
+    let code = NSMutableAttributedString()
+    for (word, key) in [("func ", "IRIS"), ("portal", "ACCENT"), ("(", "FG_DIM"), ("\"tabs\"", "GREEN"), (", ", "FG_DIM"), ("42", "GOLD"), (")", "FG_DIM"), ("  // ", "FG_MUTED"), (theme.ghostty, "FG_MUTED")] {
+      code.append(NSAttributedString(string: word, attributes: [.font: mono(11.5), .foregroundColor: theme.paint(key) ?? dim]))
+    }
+    let sample = NSTextField(labelWithAttributedString: code)
+    sample.lineBreakMode = .byTruncatingTail
+    let dots = NSStackView()
+    dots.orientation = .horizontal
+    dots.spacing = 6
+    for key in ["ACCENT", "IRIS", "FOAM", "GREEN", "GOLD", "ROSE", "LOVE"] {
+      guard let c = theme.paint(key) else { continue }
+      let dot = NSView()
+      dot.wantsLayer = true
+      dot.layer?.backgroundColor = c.cgColor
+      dot.layer?.cornerRadius = 6
+      dot.widthAnchor.constraint(equalToConstant: 12).isActive = true
+      dot.heightAnchor.constraint(equalToConstant: 12).isActive = true
+      dots.addArrangedSubview(dot)
+    }
+    for view in [card, title, sample, dots] as [NSView] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+    }
+    cell.addSubview(card)
+    for view in [title, sample, dots] as [NSView] { card.addSubview(view) }
+    NSLayoutConstraint.activate([
+      card.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 14),
+      card.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -14),
+      card.topAnchor.constraint(equalTo: cell.topAnchor, constant: 6),
+      card.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -6),
+      title.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+      title.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+      sample.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+      sample.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+      sample.trailingAnchor.constraint(lessThanOrEqualTo: dots.leadingAnchor, constant: -16),
+      dots.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+      dots.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+    ])
+    return cell
   }
 }
 
