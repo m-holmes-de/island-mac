@@ -722,7 +722,7 @@ let recentKeys = ["Q", "W", "E", "R"]
 
 let viewNames = ["Categories", "Workspaces", "Saved groups", "Files", "Claude usage", "Themes"]
 let filesView = 3
-let usageView = 4  // not built yet: its button stays hidden
+let usageView = 4
 /// The rail's icons (SF Symbols), one per view.
 let viewSymbols = ["square.grid.2x2", "rectangle.3.group", "bookmark", "folder", "sparkles", "paintpalette"]
 /// Nerd Font icons (JetBrains Mono Nerd Font) for the meta on the right of a row.
@@ -789,7 +789,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   var listBeside: NSLayoutConstraint!  // the list stops at the preview (Files)
   var items: [Item] = []
   var tokens: [String] = []
-  var view = options.view == usageView ? 0 : options.view
+  var view = options.view
   var mode = Mode.browse
   var browseQuery = ""  // the search to return to when a mode ends
   var countText = ""
@@ -826,6 +826,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   var jumps: [String] = []  // zoxide's folders, most used first
   var jumpsLoaded = false
   var fileClip: [(url: URL, cut: Bool)] = []  // x / y in Files
+  // Claude usage (⌘5)
+  let usagePane = NSView()
+  var usageEvents: [UsageEvent]?
+  var usageLoading = false
+  var usageProjectsShown: [String] = []  // the project folders listed, in order (↵ opens the first)
   var lastTrash: (from: URL, to: URL)?  // u puts it back
 
   var browsing: Bool {
@@ -962,7 +967,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       button.setAccessibilityLabel(viewNames[n])
       button.widthAnchor.constraint(equalToConstant: 40).isActive = true
       button.heightAnchor.constraint(equalToConstant: 40).isActive = true
-      button.isHidden = n == usageView || (n == themesView && themes.isEmpty)
+      button.isHidden = n == themesView && themes.isEmpty
       rail.addView(button, in: n == themesView ? .bottom : .top)
     }
     // Solid: the rail and the footer sit on the theme's panel colour, like a status line.
@@ -992,7 +997,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     buildEmptyState()
     buildPreview()
-    for view in [searchPill, glass, field, count, rule, railBg, railRule, rail, scroll, footBg, footRule, modeBox, modePill, viewIcon, viewLabel, hints, emptyState, previewPane] as [NSView] {
+    for view in [searchPill, glass, field, count, rule, railBg, railRule, rail, scroll, footBg, footRule, modeBox, modePill, viewIcon, viewLabel, hints, emptyState, previewPane, usagePane] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
@@ -1026,6 +1031,10 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       rail.centerXAnchor.constraint(equalTo: railBg.centerXAnchor),
       scroll.topAnchor.constraint(equalTo: rule.bottomAnchor),
       scroll.leadingAnchor.constraint(equalTo: railBg.trailingAnchor, constant: 4),
+      usagePane.topAnchor.constraint(equalTo: rule.bottomAnchor),
+      usagePane.bottomAnchor.constraint(equalTo: footRule.topAnchor),
+      usagePane.leadingAnchor.constraint(equalTo: railBg.trailingAnchor),
+      usagePane.trailingAnchor.constraint(equalTo: root.trailingAnchor),
       previewPane.topAnchor.constraint(equalTo: rule.bottomAnchor),
       previewPane.bottomAnchor.constraint(equalTo: footRule.topAnchor),
       previewPane.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -1126,6 +1135,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   /// Files shows the preview beside the list; the other views use the full width.
   func layoutForView() {
     let files = view == filesView
+    usagePane.isHidden = view != usageView
+    scroll.isHidden = view == usageView
     previewPane.isHidden = !files
     listFull.isActive = !files
     listBeside.isActive = files
@@ -1134,7 +1145,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   /// The search field's placeholder while browsing.
   var prompt: String {
     view == filesView ? "Find a file or folder — here, below, or one you often visit"
-      : view == themesView ? "Search themes" : options.prompt
+      : view == themesView ? "Search themes"
+      : view == usageView ? "Filter projects and models — ↵ opens the first project in Files" : options.prompt
   }
 
   func setPlaceholder(_ text: String) {
@@ -1380,6 +1392,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         browseFiles()
       } else if view == themesView {
         browseThemes()
+      } else if view == usageView {
+        renderUsage()
       } else {
         browseRecent()
         browseApps()
@@ -1723,6 +1737,10 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         openSelectedFile()
         return
       }
+      if view == usageView {
+        if let path = usageProjectsShown.first, !path.isEmpty { openInFiles(path) }
+        return
+      }
       if view == themesView {
         let r = table.selectedRow
         if r >= 0, r < items.count, case .theme(let i) = items[r] { finish("theme\t\(themes[i].name)") }
@@ -2029,6 +2047,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     case "/", "i": setNormal(false)
     case "q": exit(1)
     case "1", "2", "3", "4": setView(Int(event.characters!)! - 1)
+    case "5": setView(usageView)
     case "6": if !themes.isEmpty { setView(themesView) }
     default: break
     }
@@ -2202,6 +2221,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       setView(Int(event.keyCode) - 18)
     case 22:  // 6
       if !themes.isEmpty { setView(themesView) }
+    case 23:  // 5: Claude usage (again: read the logs anew)
+      if view == usageView { reloadUsage() } else { setView(usageView) }
     case 12, 13, 14, 15:  // Q W E R: the recent tabs
       guard browsing else { return false }
       openRecent([12: 0, 13: 1, 14: 2, 15: 3][Int(event.keyCode)]!)
@@ -2247,6 +2268,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       keys = [("↵", isNew ? "create group & paste" : "paste into this group"), ("esc", "back")]
     case .browse where view == filesView:
       keys = fileHints()
+    case .browse where view == usageView:
+      keys = [("⌘5", "refresh"), ("↵", "open the first project in Files"), (normal ? "/" : "esc", normal ? "search" : "navigate")]
     case .browse where view == themesView:
       keys = [("↵", "apply everywhere: Ghostty, Neovim, wallpaper, portal"), (normal ? "/" : "esc", normal ? "search" : "navigate")]
     case .browse:
@@ -2321,7 +2344,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   func hintSymbol(_ text: String) -> String? {
     let t = text.lowercased()
     let table: [(String, String)] = [
-      ("again", "exclamationmark.triangle"), ("apply", "paintbrush"), ("paste", "doc.on.clipboard"),
+      ("again", "exclamationmark.triangle"), ("refresh", "arrow.clockwise"), ("apply", "paintbrush"), ("paste", "doc.on.clipboard"),
       ("uncut", "arrow.uturn.backward"), ("cut", "scissors"), ("copy", "doc.on.doc"),
       ("add", "plus.rectangle.on.rectangle"), ("create", "plus"), ("new", "plus"), ("move", "arrow.right.square"),
       ("rename", "pencil"), ("delete", "trash"), ("trash", "trash"), ("remove", "minus.circle"),
@@ -3467,6 +3490,462 @@ extension Controller {
         if generation == self.previewGeneration { self.showPreviewImage(image) }
       }
     }
+  }
+}
+
+// MARK: - Claude usage (⌘5): Claude Code's transcripts, summed up
+
+/// One reply from Claude, from a transcript line's message.usage.
+struct UsageEvent: Codable {
+  let t: Double  // when (epoch seconds)
+  let i: Int  // input tokens
+  let o: Int  // output tokens (written by Claude)
+  let w: Int  // cache writes
+  let r: Int  // cache reads
+  let m: String  // model id
+  let p: String  // project folder (cwd)
+  let s: String  // session id
+  var total: Int { i + o + w + r }
+}
+
+/// What was read so far: how far into each transcript, and every reply by key.
+/// Claude Code deletes transcripts after 30 days; the replies stay here.
+struct UsageCache: Codable {
+  var files: [String: Int] = [:]
+  var events: [String: UsageEvent] = [:]  // "<message id>|<request id>" (streamed replies repeat)
+}
+
+let usageCachePath = NSHomeDirectory() + "/.local/state/island-mac/claude-usage.json"
+
+/// Reads what is new in ~/.claude/projects/**/*.jsonl (whole lines only) into the
+/// cache, saves it, and returns every reply, oldest first. Call off the main thread.
+func loadUsage() -> [UsageEvent] {
+  var cache =
+    (try? JSONDecoder().decode(UsageCache.self, from: Data(contentsOf: URL(fileURLWithPath: usageCachePath))))
+    ?? UsageCache()
+  let fractional = ISO8601DateFormatter()
+  fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+  let plain = ISO8601DateFormatter()
+  let needle = Data("\"usage\"".utf8)
+  var changed = false
+  let root = URL(fileURLWithPath: NSHomeDirectory() + "/.claude/projects")
+  if let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey]) {
+    for case let url as URL in walker where url.pathExtension == "jsonl" {
+      let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+      var start = cache.files[url.path] ?? 0
+      if start > size { start = 0 }  // rewritten: read it again (the keys keep it from counting twice)
+      guard size > start, let handle = try? FileHandle(forReadingFrom: url) else { continue }
+      try? handle.seek(toOffset: UInt64(start))
+      let data = handle.readDataToEndOfFile()
+      try? handle.close()
+      guard let end = data.lastIndex(of: 0x0A) else { continue }
+      let whole = data[data.startIndex...end]
+      cache.files[url.path] = start + whole.count
+      changed = true
+      for line in whole.split(separator: 0x0A) where line.range(of: needle) != nil {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+          let message = object["message"] as? [String: Any], let usage = message["usage"] as? [String: Any],
+          let model = message["model"] as? String, model != "<synthetic>",
+          let stamp = object["timestamp"] as? String, let date = fractional.date(from: stamp) ?? plain.date(from: stamp)
+        else { continue }
+        func n(_ key: String) -> Int { (usage[key] as? NSNumber)?.intValue ?? 0 }
+        let key = "\(message["id"] as? String ?? stamp)|\(object["requestId"] as? String ?? "")"
+        cache.events[key] = UsageEvent(
+          t: date.timeIntervalSince1970, i: n("input_tokens"), o: n("output_tokens"),
+          w: n("cache_creation_input_tokens"), r: n("cache_read_input_tokens"), m: model,
+          p: object["cwd"] as? String ?? "", s: object["sessionId"] as? String ?? "")
+      }
+    }
+  }
+  if changed, let data = try? JSONEncoder().encode(cache) {
+    try? FileManager.default.createDirectory(
+      atPath: (usageCachePath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    try? data.write(to: URL(fileURLWithPath: usageCachePath), options: .atomic)
+  }
+  return cache.events.values.sorted { $0.t < $1.t }
+}
+
+/// 14_532_000 -> "14.5M", 123_400_000 -> "123M", 74_112 -> "74K".
+func tokenCount(_ n: Int) -> String {
+  let v = Double(n)
+  func f(_ x: Double, _ unit: String) -> String { x < 10 ? String(format: "%.1f%@", x, unit) : String(format: "%.0f%@", x, unit) }
+  if v >= 1e9 { return f(v / 1e9, "B") }
+  if v >= 1e6 { return f(v / 1e6, "M") }
+  if v >= 1e3 { return f(v / 1e3, "K") }
+  return "\(n)"
+}
+
+/// "claude-opus-5-5" -> "Opus 5.5", "claude-3-5-sonnet-20241022" -> "3.5 Sonnet".
+func modelName(_ id: String) -> String {
+  var words: [String] = []
+  var digits: [String] = []
+  for part in id.split(separator: "-").map(String.init) where part != "claude" && !(part.count == 8 && Int(part) != nil) {
+    if Int(part) != nil {
+      digits.append(part)
+    } else {
+      if !digits.isEmpty { words.append(digits.joined(separator: ".")); digits = [] }
+      words.append(part.capitalizedFirst)
+    }
+  }
+  if !digits.isEmpty { words.append(digits.joined(separator: ".")) }
+  return words.joined(separator: " ")
+}
+
+/// A thin rounded bar: a track and a filled part.
+final class Meter: NSView {
+  var fraction: CGFloat
+  let color: NSColor
+  init(_ fraction: CGFloat, _ color: NSColor, height: CGFloat = 6) {
+    self.fraction = min(max(fraction, 0), 1)
+    self.color = color
+    super.init(frame: .zero)
+    heightAnchor.constraint(equalToConstant: height).isActive = true
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override func draw(_ dirtyRect: NSRect) {
+    let r = bounds.height / 2
+    options.fg.withAlphaComponent(0.08).setFill()
+    NSBezierPath(roundedRect: bounds, xRadius: r, yRadius: r).fill()
+    guard fraction > 0 else { return }
+    color.setFill()
+    NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: max(bounds.width * fraction, bounds.height), height: bounds.height), xRadius: r, yRadius: r).fill()
+  }
+}
+
+/// Segments side by side in one bar (the token mix).
+final class SegmentBar: NSView {
+  let parts: [(CGFloat, NSColor)]
+  init(_ parts: [(CGFloat, NSColor)]) {
+    self.parts = parts
+    super.init(frame: .zero)
+    heightAnchor.constraint(equalToConstant: 10).isActive = true
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override func draw(_ dirtyRect: NSRect) {
+    NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).addClip()
+    var x: CGFloat = 0
+    let total = max(parts.reduce(0) { $0 + $1.0 }, 1)
+    for (value, color) in parts {
+      let w = max(bounds.width * value / total, value > 0 ? 3 : 0)
+      color.setFill()
+      NSRect(x: x, y: 0, width: w, height: bounds.height).fill()
+      x += w + 2
+    }
+  }
+}
+
+/// Tokens per day: one bar a day, today in the accent, the day's number below; hover for the total.
+final class DayChart: NSView {
+  let days: [(label: String, total: Int, tip: String)]
+  init(_ days: [(label: String, total: Int, tip: String)]) {
+    self.days = days
+    super.init(frame: .zero)
+    heightAnchor.constraint(equalToConstant: 160).isActive = true
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override var isFlipped: Bool { false }
+  override func draw(_ dirtyRect: NSRect) {
+    removeAllToolTips()
+    guard !days.isEmpty else { return }
+    let top = CGFloat(days.map(\.total).max() ?? 1)
+    let gap: CGFloat = 8
+    let w = (bounds.width - gap * CGFloat(days.count - 1)) / CGFloat(days.count)
+    let base: CGFloat = 20
+    for (n, day) in days.enumerated() {
+      let x = CGFloat(n) * (w + gap)
+      let h = top > 0 ? max((bounds.height - base - 4) * CGFloat(day.total) / top, day.total > 0 ? 3 : 1) : 1
+      let today = n == days.count - 1
+      (today ? options.accent : options.accent.withAlphaComponent(0.5)).setFill()
+      NSBezierPath(roundedRect: NSRect(x: x, y: base, width: w, height: h), xRadius: 3, yRadius: 3).fill()
+      let label = NSAttributedString(
+        string: day.label, attributes: [.font: mono(11), .foregroundColor: today ? options.fg : options.dim])
+      label.draw(at: NSPoint(x: x + (w - label.size().width) / 2, y: 2))
+      addToolTip(NSRect(x: x, y: 0, width: w, height: bounds.height), owner: day.tip as NSString, userData: nil)
+    }
+  }
+}
+
+extension Controller {
+  /// ⌘5 again: read the logs anew.
+  func reloadUsage() {
+    usageEvents = nil
+    renderUsage()
+  }
+
+  func openInFiles(_ path: String) {
+    setView(filesView)
+    cd(URL(fileURLWithPath: path))
+  }
+
+  @objc func projectClicked(_ sender: NSButton) {
+    if let path = sender.identifier?.rawValue, !path.isEmpty { openInFiles(path) }
+  }
+
+  /// A vertical stack whose views all take its full width (inside its insets).
+  func fillWidth(_ stack: NSStackView) {
+    for view in stack.arrangedSubviews {
+      view.widthAnchor.constraint(
+        equalTo: stack.widthAnchor, constant: -(stack.edgeInsets.left + stack.edgeInsets.right)
+      ).isActive = true
+    }
+  }
+
+  /// A rounded panel with a small title, its content stacked below.
+  func usageCard(_ title: String, _ views: [NSView]) -> NSView {
+    let card = NSView()
+    card.wantsLayer = true
+    card.layer?.cornerRadius = 10
+    card.layer?.backgroundColor =
+      (options.glass ? options.fg.withAlphaComponent(0.05) : (options.alt ?? options.sel.withAlphaComponent(0.4))).cgColor
+    let stack = NSStackView()
+    stack.orientation = .vertical
+    stack.alignment = .width
+    stack.spacing = 10
+    stack.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
+    if !title.isEmpty { stack.addArrangedSubview(label(title, size: 12, color: options.dim)) }
+    for view in views { stack.addArrangedSubview(view) }
+    fillWidth(stack)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+      stack.topAnchor.constraint(equalTo: card.topAnchor),
+      stack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor),
+    ])
+    return card
+  }
+
+  /// A figure: its icon and label, the number large, a bar, a line below.
+  func statCard(_ symbol: String, _ title: String, _ value: String, _ color: NSColor, _ fraction: CGFloat, _ sub: String, tip: String)
+    -> NSView
+  {
+    let head = NSStackView()
+    head.orientation = .horizontal
+    head.spacing = 7
+    let icon = NSImageView()
+    icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+    icon.contentTintColor = color
+    head.addArrangedSubview(icon)
+    head.addArrangedSubview(label(title, size: 12, color: options.dim))
+    let big = label(value, size: 28, weight: .bold, color: color)
+    let line = label(sub, size: 12, color: options.dim)
+    line.lineBreakMode = .byTruncatingTail
+    let card = usageCard("", [head, big, Meter(fraction, color, height: 4), line])
+    card.toolTip = tip
+    return card
+  }
+
+  /// "name ━━━━━━━━━━━ 258M": a name (a button when it opens something), a bar, a number.
+  func barLine(_ name: String, _ value: String, _ fraction: CGFloat, _ color: NSColor, nameWidth: CGFloat, path: String? = nil, tip: String? = nil)
+    -> NSView
+  {
+    let title: NSView
+    if let path {
+      let button = NSButton()
+      button.isBordered = false
+      button.alignment = .left
+      button.attributedTitle = NSAttributedString(string: name, attributes: [.font: mono(13), .foregroundColor: options.fg])
+      button.identifier = NSUserInterfaceItemIdentifier(path)
+      button.toolTip = tildePath(path) + "   ·   click to open in Files"
+      button.target = self
+      button.action = #selector(projectClicked(_:))
+      (button.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingTail
+      title = button
+    } else {
+      title = label(name, size: 13, color: options.fg)
+    }
+    let number = label(value, size: 13, color: options.dim)
+    number.alignment = .right
+    let meter = Meter(fraction, color, height: 8)
+    meter.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    let row = NSStackView(views: [title, meter, number])
+    row.orientation = .horizontal
+    row.distribution = .fill
+    row.spacing = 12
+    title.widthAnchor.constraint(equalToConstant: nameWidth).isActive = true
+    number.widthAnchor.constraint(equalToConstant: 56).isActive = true
+    row.toolTip = tip
+    return row
+  }
+
+  /// Builds the dashboard from the cached replies (reading the logs first when needed).
+  func renderUsage() {
+    usagePane.subviews.forEach { $0.removeFromSuperview() }
+    guard let events = usageEvents else {
+      let wait = label("Reading Claude Code’s logs…", size: 13, color: options.dim)
+      wait.translatesAutoresizingMaskIntoConstraints = false
+      usagePane.addSubview(wait)
+      NSLayoutConstraint.activate([
+        wait.centerXAnchor.constraint(equalTo: usagePane.centerXAnchor),
+        wait.centerYAnchor.constraint(equalTo: usagePane.centerYAnchor),
+      ])
+      setCount("")
+      if !usageLoading {
+        usageLoading = true
+        DispatchQueue.global(qos: .userInitiated).async {
+          let loaded = loadUsage()
+          DispatchQueue.main.async {
+            self.usageEvents = loaded
+            self.usageLoading = false
+            if self.view == usageView { self.renderUsage() }
+          }
+        }
+      }
+      return
+    }
+
+    let cal = Calendar.current
+    let now = Date()
+    let today = cal.startOfDay(for: now)
+    let day = { (offset: Int) in cal.date(byAdding: .day, value: offset, to: today)!.timeIntervalSince1970 }
+    let month = events.filter { $0.t >= day(-29) }
+    let todays = events.filter { $0.t >= day(0) }
+    let week = events.filter { $0.t >= day(-6) }
+    func sum(_ list: [UsageEvent], _ part: (UsageEvent) -> Int = { $0.total }) -> Int { list.reduce(0) { $0 + part($1) } }
+
+    // The 5-hour blocks: one starts on the hour of the first reply after the last block ended.
+    var blockStart = 0.0
+    var blockEnd = 0.0
+    var blockTotal = 0
+    for e in events {
+      if e.t >= blockEnd {
+        blockStart = floor(e.t / 3600) * 3600
+        blockEnd = blockStart + 5 * 3600
+        blockTotal = 0
+      }
+      blockTotal += e.total
+    }
+    let blockActive = blockEnd > now.timeIntervalSince1970
+    let clock = DateFormatter()
+    clock.dateFormat = "HH:mm"
+    let left = Int(blockEnd - now.timeIntervalSince1970) / 60
+
+    let dayLabel = DateFormatter()
+    dayLabel.dateFormat = "d MMM"
+    let days: [(label: String, total: Int, tip: String)] = (0..<14).map { n in
+      let from = day(n - 13)
+      let to = day(n - 12)
+      let total = sum(events.filter { $0.t >= from && $0.t < to })
+      let date = Date(timeIntervalSince1970: from)
+      return ("\(cal.component(.day, from: date))", total, "\(dayLabel.string(from: date))   ·   \(tokenCount(total)) tokens")
+    }
+    let busiest = (7..<14).max { days[$0].total < days[$1].total }.map { n -> String in
+      let date = Date(timeIntervalSince1970: day(n - 13))
+      return "busiest: \(dayLabel.string(from: date)), \(tokenCount(days[n].total))"
+    }
+
+    let input = sum(month) { $0.i + $0.w + $0.r }
+    let hit = input > 0 ? Double(sum(month) { $0.r }) / Double(input) : 0
+    let monthTotal = max(sum(month), 1)
+
+    let match = { (text: String) in self.tokens.allSatisfy { folded(text).contains($0) } }
+    var byModel: [String: Int] = [:]
+    var byProject: [String: Int] = [:]
+    for e in month {
+      byModel[e.m, default: 0] += e.total
+      byProject[e.p, default: 0] += e.total
+    }
+    let models = byModel.sorted { $0.value > $1.value }.filter { match(modelName($0.key) + " " + $0.key) }
+    let projects = byProject.sorted { $0.value > $1.value }.filter { match($0.key) }
+    usageProjectsShown = projects.map(\.key)
+    let topModel = CGFloat(models.first?.value ?? 1)
+    let topProject = CGFloat(projects.first?.value ?? 1)
+    let colors = [options.accent] + options.palette
+
+    let stats = NSStackView(views: [
+      statCard(
+        "calendar", "Today", tokenCount(sum(todays)), options.accent, 1,
+        "\(Set(todays.map(\.s)).count) sessions   ·   \(tokenCount(sum(todays) { $0.o })) written by Claude",
+        tip: "All tokens today, cache reads included"),
+      statCard(
+        "clock", "This 5-hour block", blockActive ? tokenCount(blockTotal) : "—", hue(2),
+        blockActive ? CGFloat(5 * 60 - left) / 300 : 0,
+        blockActive
+          ? "\(clock.string(from: Date(timeIntervalSince1970: blockStart)))–\(clock.string(from: Date(timeIntervalSince1970: blockEnd)))   ·   resets in \(left / 60)h \(left % 60)m"
+          : "no block running",
+        tip: "Claude's usage windows run 5 hours from the first message. The bar is the time used."),
+      statCard(
+        "bolt", "Last 7 days", tokenCount(sum(week)), hue(0), CGFloat(sum(week)) / CGFloat(monthTotal),
+        busiest ?? "",
+        tip: "The bar is the share of the last 30 days"),
+      statCard(
+        "cylinder.split.1x2", "Cache hits", String(format: "%.1f%%", hit * 100), options.green ?? hue(1), CGFloat(hit),
+        "of the input came from the cache", tip: "Cache reads ÷ all input tokens, last 30 days"),
+    ])
+    stats.orientation = .horizontal
+    stats.distribution = .fillEqually
+    stats.alignment = .top
+    stats.spacing = 12
+
+    let chart = usageCard("Tokens per day · last 14 days", [DayChart(days)])
+    let modelCard = usageCard(
+      "By model · 30 days",
+      models.isEmpty
+        ? [label("No model matches.", size: 13, color: options.dim)]
+        : models.prefix(5).enumerated().map { n, m in
+          barLine(modelName(m.key), tokenCount(m.value), CGFloat(m.value) / topModel, colors[n % colors.count], nameWidth: 120, tip: m.key)
+        })
+    let projectCard = usageCard(
+      "By project · 30 days",
+      projects.isEmpty
+        ? [label("No project matches.", size: 13, color: options.dim)]
+        : projects.prefix(7).enumerated().map { n, p in
+          barLine(
+            p.key.isEmpty ? "(unknown)" : (p.key as NSString).lastPathComponent, tokenCount(p.value), CGFloat(p.value) / topProject,
+            colors[n % colors.count], nameWidth: 220, path: p.key)
+        })
+    let mixParts: [(String, Int, NSColor)] = [
+      ("Cache reads", sum(month) { $0.r }, options.green ?? hue(1)),
+      ("Cache writes", sum(month) { $0.w }, hue(2)),
+      ("Written by Claude", sum(month) { $0.o }, hue(3)),
+      ("New input", sum(month) { $0.i }, hue(0)),
+    ]
+    var mixViews: [NSView] = [SegmentBar(mixParts.map { (CGFloat($0.1), $0.2) })]
+    for (name, value, color) in mixParts {
+      let dot = NSView()
+      dot.wantsLayer = true
+      dot.layer?.backgroundColor = color.cgColor
+      dot.layer?.cornerRadius = 2
+      dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
+      dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+      let share = String(format: "%.1f%%", Double(value) * 100 / Double(monthTotal))
+      let number = label("\(tokenCount(value))   \(share)", size: 13, color: options.dim)
+      number.alignment = .right
+      let row = NSStackView(views: [dot, label(name, size: 13, color: options.fg), number])
+      row.orientation = .horizontal
+      row.spacing = 8
+      row.distribution = .fill
+      number.setContentHuggingPriority(.defaultLow, for: .horizontal)
+      mixViews.append(row)
+    }
+    let mixCard = usageCard("Where the tokens go · 30 days", mixViews)
+
+    func pair(_ a: NSView, _ b: NSView) -> NSView {
+      let row = NSStackView(views: [a, b])
+      row.orientation = .horizontal
+      row.distribution = .fill
+      row.alignment = .top
+      row.spacing = 12
+      a.widthAnchor.constraint(equalTo: b.widthAnchor, multiplier: 1.5).isActive = true
+      a.heightAnchor.constraint(equalTo: b.heightAnchor).isActive = true
+      return row
+    }
+    let page = NSStackView(views: [stats, pair(chart, modelCard), pair(projectCard, mixCard)])
+    page.orientation = .vertical
+    page.alignment = .width
+    page.spacing = 12
+    page.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
+    fillWidth(page)
+    page.translatesAutoresizingMaskIntoConstraints = false
+    usagePane.addSubview(page)
+    NSLayoutConstraint.activate([
+      page.leadingAnchor.constraint(equalTo: usagePane.leadingAnchor),
+      page.trailingAnchor.constraint(equalTo: usagePane.trailingAnchor),
+      page.topAnchor.constraint(equalTo: usagePane.topAnchor),
+    ])
+    setCount("\(month.count) replies · 30 days")
   }
 }
 

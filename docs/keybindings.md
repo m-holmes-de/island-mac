@@ -60,6 +60,7 @@ below or by clicking their icons in the rail on the left; the last one is rememb
 | **⌘2 Workspaces** | Open tabs grouped by Chrome window, labelled with the window's AeroSpace workspace |
 | **⌘3 Saved groups** | Your saved groups, collapsed to one row each: a green "● 7" counts its open tabs, "󰓩 17" all of them (hover for the words and the date it was saved). → shows a group's tabs, ← hides them again (or click the group); while you search, matching groups open by themselves. Tabs that are open right now have a green ● |
 | **⌘4 Files** | A file browser after yazi, with a preview column — see "Files (⌘4)" below |
+| **⌘5 Claude usage** | Claude Code's token use, read from its logs (`~/.claude/projects`): today, the current 5-hour block and when it resets, the last 7 days, the cache-hit rate, tokens per day for 14 days, and the last 30 days by model, by project and by kind of token. Type to filter projects and models; click a project to open it in Files; ⌘5 again refreshes. Cached in `~/.local/state/island-mac/claude-usage.json`, so history outlives Claude Code's 30-day log pruning |
 | **⌘6 Themes** | The island themes, each drawn in its own colours. ↵ applies one everywhere (Ghostty, Neovim, tuios, iTerm2, the wallpaper) and reopens the portal in it |
 
 | Keys | On | Action |

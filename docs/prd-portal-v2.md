@@ -66,17 +66,17 @@ check on screen, commit and push to `main`, then move on.
 
 ## Phase 3 — Claude usage view (⌘5)
 
-- [ ] **Source:** `~/.claude/projects/**/*.jsonl`. Each assistant message has
+- [x] **Source:** `~/.claude/projects/**/*.jsonl`. Each assistant message has
   `message.usage` (`input_tokens`, `output_tokens`, `cache_creation_input_tokens`,
   `cache_read_input_tokens`), `message.model`, `timestamp`, `cwd` and `sessionId`.
   Skip `<synthetic>` messages, and count a message once per
   `message.id` + `requestId` (streamed replies repeat).
-- [ ] **Speed:** parse in Swift inside the picker, with an incremental cache in
+- [x] **Speed:** parse in Swift inside the picker, with an incremental cache in
   `~/.local/state/island-mac/claude-usage.json` (file size + offset per transcript),
   so opening the view stays instant over hundreds of MB of logs.
-- [ ] **Keep history:** Claude Code prunes transcripts after 30 days, so keep a
-  daily rollup in the cache and let history grow beyond the logs.
-- [ ] **Show:**
+- [x] **Keep history:** Claude Code prunes transcripts after 30 days, so the cache
+  keeps every reply it has read (a few hundred bytes each) and history outlives the logs.
+- [x] **Show:**
   - Today: tokens and sessions.
   - The current 5-hour block: tokens, start and end, and time to reset.
   - The last 7 days.
@@ -84,8 +84,9 @@ check on screen, commit and push to `main`, then move on.
   - Tokens per day for the last 14 days.
   - Tokens by model, and by project (the basename of `cwd`).
   - The token mix: cache reads, cache writes, written by Claude.
-- [ ] **Interaction:** the search field filters projects and models. ↵ on a
-  project opens its folder in the Files view.
+- [x] **Interaction:** the search field filters projects and models. A click on a
+  project (or ↵ for the first one listed) opens its folder in the Files view; ⌘5 again
+  reads the logs anew.
 - **Open:** plan limits (the % of the 5-hour or weekly allowance) are not in the
   logs; leave them out unless Claude Code exposes them somewhere readable. Cost in
   dollars is off by default: subscription use isn't billed per token.

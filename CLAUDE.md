@@ -37,7 +37,9 @@ the same migration-based, idempotent install architecture. User-facing docs:
   to Option+Space): apps (listed by the picker itself), all open Chrome tabs by category
   (`~/.config/island-mac/tab-categories.conf`) or AeroSpace workspace, and saved tab
   groups (`~/.config/island-mac/tab-groups/*.tabs`), plus a yazi-style file browser (⌘4,
-  done by the picker itself in Swift) and a theme picker (⌘6: runs `island-theme-set`).
+  done by the picker itself in Swift), a Claude Code token-usage dashboard (⌘5: reads
+  `~/.claude/projects/**/*.jsonl`, cached in `~/.local/state/island-mac/claude-usage.json`)
+  and a theme picker (⌘6: runs `island-theme-set`).
   The picker reads `themes/<name>/colors.sh` itself (`--themes-dir`, `--theme`). The picker's live actions call back
   into it as `island-portal --do <verb> ...` and reload with `island-portal --rows`.
   `island-chrome-tabs` is its old name, kept as an alias
