@@ -1,7 +1,8 @@
 island_step "Post-install"
+# The portal first: a migration points ⌘Space at it.
+run_logged "$ISLAND_INSTALL/post-install/portal.sh" || true
 run_logged "$ISLAND_INSTALL/post-install/migrations.sh"
 run_logged "$ISLAND_INSTALL/post-install/cargo-tools.sh" || true
-run_logged "$ISLAND_INSTALL/post-install/native-tools.sh" || true
 
 island_header
 echo -e "\e[32m  Installation complete!\e[0m"

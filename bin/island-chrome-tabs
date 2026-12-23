@@ -1,5 +1,0 @@
-#!/bin/bash
-# island:summary=Old name of island-portal (⌘Space), kept so existing bindings keep working.
-
-set -eEo pipefail
-exec "$(dirname "$0")/island-portal" "$@"

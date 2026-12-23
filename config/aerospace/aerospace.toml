@@ -121,7 +121,8 @@ cmd-ctrl-alt-shift-tab = 'move-workspace-to-monitor --wrap-around next'
 
 # --- Portal (⌘Space; Spotlight is on Option+Space) ---
 # Apps, every open Chrome tab by category or workspace, and saved tab groups.
-cmd-space = 'exec-and-forget "$HOME/.local/share/island-mac/bin/island-portal"'
+# The portal has its own repo (github.com/m-holmes-de/portal), in ~/.local/share/portal.
+cmd-space = 'exec-and-forget "$HOME/.local/share/portal/bin/island-portal"'
 
 # --- Enter service mode (reload config, reset layout, etc.) ---
 cmd-ctrl-alt-semicolon = 'mode service'

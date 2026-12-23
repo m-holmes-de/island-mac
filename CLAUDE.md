@@ -15,7 +15,6 @@ the same migration-based, idempotent install architecture. User-facing docs:
 - `default/` - Home-directory dotfiles (e.g. `.zshrc`), copied to `$HOME` (never overwrites)
 - `install/` - Install phase scripts (preflight, packaging, config, post-install)
 - `migrations/` - Timestamped migration scripts for evolving deployed configs
-- `native/` - Swift sources for native helpers, compiled on install (`island-picker`)
 - `themes/` - Theme palettes (`<name>/colors.sh` + optional `wallpapers/`)
 - `templates/` - `{{THEME_VAR}}` templates rendered into `~/.config/` on theme switch
 - `docs/` - Documentation
@@ -33,25 +32,11 @@ the same migration-based, idempotent install architecture. User-facing docs:
 - `island-migrate` - Run pending migrations only
 - `island-pkg-add <formula>` / `island-pkg-add --cask <app>` - Add a package idempotently
 - `island-config-refresh <name>` - Reset a deployed config to the island-mac default
-- `island-portal` - The portal on ⌘Space (`cmd-space` in AeroSpace; Spotlight is moved
-  to Option+Space): apps (listed by the picker itself), all open Chrome tabs by category
-  (`~/.config/island-mac/tab-categories.conf`) or AeroSpace workspace, and saved tab
-  groups (`~/.config/island-mac/tab-groups/*.tabs`), plus a yazi-style file browser (⌘4,
-  done by the picker itself in Swift), a Claude Code token-usage dashboard (⌘5: reads
-  `~/.claude/projects/**/*.jsonl`, cached in `~/.local/state/island-mac/claude-usage.json`)
-  and a theme picker (⌘6: runs `island-theme-set`).
-  The picker reads `themes/<name>/colors.sh` itself (`--themes-dir`, `--theme`). The picker's live actions call back
-  into it as `island-portal --do <verb> ...` and reload with `island-portal --rows`.
-  `island-chrome-tabs` is its old name, kept as an alias
-- `island-portal-hub` - Mirrors the saved tab groups into the Link hub, a Claude artifact
-  (id in `~/.config/island-mac/hub.conf`): `plan <areas dump> <links dump>` pulls hub-only
-  links into the groups and writes the hub's changes as batches, which the Claude Code
-  command `/hub-sync` (`claude/commands/hub-sync.md`) sends. The portal leads; a group's
-  `# area:` line is its area id in the hub. Reads the groups through
-  `island-portal --export` / `--page-keys` and writes them through `--do import`
-- `island-picker-build` - Compiles `native/island-picker.swift` (the picker popup)
-  into `~/.local/state/island-mac/bin/`; `island-portal` falls back to `choose`
-  without it. Rebuild after editing the Swift source.
+- The portal on ⌘Space lives in its own repo, `../portal` (github.com/m-holmes-de/portal):
+  `install/post-install/portal.sh` clones or updates it into `~/.local/share/portal` and
+  runs its `install.sh`; AeroSpace's `cmd-space` runs `~/.local/share/portal/bin/island-portal`.
+  It reads island-mac's `themes/` (`--themes-dir`) and current theme, and its ⌘6 view
+  runs `island-theme-set`, so keep `colors.sh` parseable as plain `THEME_X="…"` lines
 - `island-keymap [apply|install|uninstall|status]` - F9 as a plain F9 (no fn) via
   `hidutil`; merges into the per-keyboard remap table Hyperkey also uses (never
   replace it) and is kept applied by the `com.island-mac.keymap` LaunchAgent

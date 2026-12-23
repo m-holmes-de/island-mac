@@ -18,7 +18,8 @@ consideration.
   only if tmux is started).
 
 - **Portal v2** (⌘Space): Omarchy-style theming, mouse and icons, and a Claude usage
-  view. Phased plan and progress in [`prd-portal-v2.md`](prd-portal-v2.md).
+  view. Done; the portal now has its own repo and roadmap
+  ([portal](https://github.com/m-holmes-de/portal), `docs/prd-portal-v2.md`).
 
 ## Under consideration
 
