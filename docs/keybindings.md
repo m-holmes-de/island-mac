@@ -143,11 +143,30 @@ On first use in `Documents`, `Desktop` or `Downloads` macOS may ask whether
 AeroSpace (which starts the portal) may access that folder.
 
 **Group files.** Each group is a plain text file in `~/.config/island-mac/tab-groups/`
-(`# name:` and `# saved:` lines, then `<title> TAB <url>` per tab), so groups can be
-edited by hand, synced or written by other tools. Deleted groups go to
+(`# name:`, `# area:` and `# saved:` lines, then `<title> TAB <url>` per tab), so groups
+can be edited by hand, synced or written by other tools. Deleted groups go to
 `~/.local/state/island-mac/tab-groups-trash/`. To change the categories, edit
 `tab-categories.conf`: one `Category = pattern, pattern` line each, first match
 wins (see the comments in the file).
+
+**Link hub.** The saved groups can be mirrored into a Link hub: a Claude artifact
+with a small database, which you open from any system. The portal leads. Each group
+is one area of the hub (its `# area:` line is the area's id, so a rename keeps the
+area) and each saved tab is one link.
+
+| You do | The sync does |
+|--------|---------------|
+| Add, rename, move or remove a group or a tab in the portal | The same in the hub |
+| Add a link or an area in the hub | Pulls it into the portal's groups, once |
+| Remove or rename a link in the hub | Puts the portal's version back — remove it in the portal |
+| Set a link's note or pin, an area's status note or position, in the hub | Keeps them |
+| Put a `# hub: off` line into a group file | Leaves that group on this Mac |
+
+Only a Claude session can write to an artifact's database, so the sync is the
+Claude Code command **`/hub-sync`**: it dumps the hub, runs `island-portal-hub plan`
+(which pulls hub-only links and writes the changes as batches) and sends the batches.
+Put the artifact's id into `~/.config/island-mac/hub.conf` as `slug = <id>`.
+`island-portal-hub status` lists the groups with their area ids and tab counts.
 
 **Look.** Omarchy-style: the active theme's background, a 2 pt accent border like
 Omarchy's active window, JetBrains Mono everywhere and the rail and footer on the theme's panel

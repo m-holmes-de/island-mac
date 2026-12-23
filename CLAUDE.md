@@ -41,6 +41,12 @@ the same migration-based, idempotent install architecture. User-facing docs:
   The picker reads `themes/<name>/colors.sh` itself (`--themes-dir`, `--theme`). The picker's live actions call back
   into it as `island-portal --do <verb> ...` and reload with `island-portal --rows`.
   `island-chrome-tabs` is its old name, kept as an alias
+- `island-portal-hub` - Mirrors the saved tab groups into the Link hub, a Claude artifact
+  (id in `~/.config/island-mac/hub.conf`): `plan <areas dump> <links dump>` pulls hub-only
+  links into the groups and writes the hub's changes as batches, which the Claude Code
+  command `/hub-sync` (`claude/commands/hub-sync.md`) sends. The portal leads; a group's
+  `# area:` line is its area id in the hub. Reads the groups through
+  `island-portal --export` / `--page-keys` and writes them through `--do import`
 - `island-picker-build` - Compiles `native/island-picker.swift` (the picker popup)
   into `~/.local/state/island-mac/bin/`; `island-portal` falls back to `choose`
   without it. Rebuild after editing the Swift source.
