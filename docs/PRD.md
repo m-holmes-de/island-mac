@@ -17,6 +17,9 @@ consideration.
   markers for an easy revert. `config/tmux/tmux.conf` is left dormant (its hooks fire
   only if tmux is started).
 
+- **Portal v2** (⌘Space): Omarchy-style theming, mouse and icons, and a Claude usage
+  view. Phased plan and progress in [`prd-portal-v2.md`](prd-portal-v2.md).
+
 ## Under consideration
 
 ### Move config management to chezmoi
