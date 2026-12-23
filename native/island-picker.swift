@@ -769,6 +769,9 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   let window: KeyPanel
   let field = NSTextField()
   let count = NSTextField(labelWithString: "")
+  /// The field's placeholder, as a label on the field's baseline: AppKit draws its own
+  /// placeholder in JetBrains Mono about 5 pt higher than the text you type.
+  let placeholder = NSTextField(labelWithString: "")
   let table = NSTableView()
   let scroll = NSScrollView()
   let viewButtons: [NSButton]
@@ -898,6 +901,10 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     field.drawsBackground = false
     field.focusRingType = .none
     field.font = mono(18)
+    placeholder.font = mono(18)
+    placeholder.textColor = options.dim
+    placeholder.lineBreakMode = .byTruncatingTail
+    placeholder.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     field.textColor = options.fg
     field.cell?.usesSingleLineMode = true
     field.cell?.isScrollable = true
@@ -997,7 +1004,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     buildEmptyState()
     buildPreview()
-    for view in [searchPill, glass, field, count, rule, railBg, railRule, rail, scroll, footBg, footRule, modeBox, modePill, viewIcon, viewLabel, hints, emptyState, previewPane, usagePane] as [NSView] {
+    for view in [searchPill, glass, field, count, rule, railBg, railRule, rail, scroll, footBg, footRule, placeholder, modeBox, modePill, viewIcon, viewLabel, hints, emptyState, previewPane, usagePane] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
@@ -1012,9 +1019,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       glass.widthAnchor.constraint(equalToConstant: 20),
       field.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 26),
       field.centerYAnchor.constraint(equalTo: glass.centerYAnchor),
+      placeholder.leadingAnchor.constraint(equalTo: field.leadingAnchor),
+      placeholder.trailingAnchor.constraint(lessThanOrEqualTo: field.trailingAnchor),
+      placeholder.firstBaselineAnchor.constraint(equalTo: field.firstBaselineAnchor),
       field.trailingAnchor.constraint(equalTo: count.leadingAnchor, constant: -12),
       count.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
-      count.centerYAnchor.constraint(equalTo: glass.centerYAnchor),
+      count.firstBaselineAnchor.constraint(equalTo: glass.centerYAnchor, constant: (count.font?.capHeight ?? 9) / 2),
       rule.topAnchor.constraint(equalTo: root.topAnchor, constant: 56),
       rule.heightAnchor.constraint(equalToConstant: 1),
       rule.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -1151,8 +1161,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
   }
 
   func setPlaceholder(_ text: String) {
-    field.placeholderAttributedString = NSAttributedString(
-      string: text, attributes: [.foregroundColor: options.dim, .font: mono(18)])
+    placeholder.stringValue = text
+    placeholder.isHidden = !field.stringValue.isEmpty
   }
 
   // MARK: Empty state (Saved groups view, no groups yet)
@@ -1313,6 +1323,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
   /// Rebuilds the list. `keep`: the table row to stay near (after a row was removed).
   func filter(keep: Int? = nil) {
+    placeholder.isHidden = !field.stringValue.isEmpty
     items = []
     emptyState.isHidden = true
     switch mode {
@@ -1931,7 +1942,10 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
   }
 
-  func controlTextDidChange(_ note: Notification) { filter() }
+  func controlTextDidChange(_ note: Notification) {
+    placeholder.isHidden = !field.stringValue.isEmpty
+    filter()
+  }
 
   func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
     switch selector {
