@@ -41,9 +41,9 @@
 and your saved tab groups. Spotlight moves to **Option + Space**. Colours follow the
 active island theme.
 
-**Typing** finds apps first (by name, word start or initials: `chr` → Chrome,
-`vsc` → Visual Studio Code), then open tabs, then saved groups and the tabs in
-them. Enter opens the app, or switches to it when it is already running.
+**Typing** finds open tabs first, then apps (by name, word start or initials:
+`chr` → Chrome, `vsc` → Visual Studio Code), then saved groups and the tabs in
+them. Enter on an app opens it, or switches to it when it is already running.
 
 With an empty search, every view starts with **Recent**: the four tabs you used
 last, reachable from anywhere in the portal with **⌘Q ⌘W ⌘E ⌘R**. "Last used" is

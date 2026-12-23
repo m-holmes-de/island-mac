@@ -1006,10 +1006,11 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       searchPill.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
       searchPill.topAnchor.constraint(equalTo: root.topAnchor, constant: 9),
       searchPill.bottomAnchor.constraint(equalTo: rule.topAnchor, constant: -8),
-      glass.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+      // One grid: the magnifier over the rail's icons, the text over the rows' icons and headers.
+      glass.centerXAnchor.constraint(equalTo: railBg.centerXAnchor),
       glass.centerYAnchor.constraint(equalTo: root.topAnchor, constant: 28),
       glass.widthAnchor.constraint(equalToConstant: 20),
-      field.leadingAnchor.constraint(equalTo: glass.trailingAnchor, constant: 10),
+      field.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 26),
       field.centerYAnchor.constraint(equalTo: glass.centerYAnchor),
       field.trailingAnchor.constraint(equalTo: count.leadingAnchor, constant: -12),
       count.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
@@ -1396,8 +1397,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         renderUsage()
       } else {
         browseRecent()
-        browseApps()
-        if view == 2 { browseGroups() } else { browseTabs() }
+        if view == 2 {
+          browseGroups()
+          browseApps()
+        } else {
+          browseTabs()  // open tabs, then apps, then the saved groups
+        }
       }
       table.reloadData()
       if let keep, !items.isEmpty {
@@ -1437,7 +1442,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     finish("open\t\(rows[recent[slot]].ref1)\t\(rows[recent[slot]].ref2)")
   }
 
-  /// While searching, the best-matching apps come first.
+  /// While searching, the best-matching apps: after the open tabs (or the groups in ⌘3).
   func browseApps() {
     guard !tokens.isEmpty else { return }
     let query = tokens.joined(separator: " ")
@@ -1468,7 +1473,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
       items += ordered[start..<end].map { .row($0, indent: false) }
       start = end
     }
-    // While searching, saved groups and their tabs match too.
+    // While searching: the matching apps second, then the saved groups and their tabs.
+    browseApps()
     if !tokens.isEmpty {
       var found: [Item] = []
       for (group, links) in groupsWithLinks() {
